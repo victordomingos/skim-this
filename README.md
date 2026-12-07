@@ -1,14 +1,15 @@
 # Skim This
 
-A command-line interface (CLI) utility written in Python to help you summarize
-YouTube videos using a large language model (LLM), running on your own machine
-or on a remote server.
+A command-line interface (CLI) utility, and a local web page, to help you skim
+things with a large language model (LLM): summarize YouTube videos, webpages,
+local text files or pasted text, with a model running on your own machine or on
+a remote server.
 
-It fetches the video's metadata and transcript, then asks the LLM for a summary
-and a list of key points. It can also summarize each of the video's chapters,
-answer your own questions about the video and analyze its sentiment, tone and
-rhythm. The output is in English by default,
-but you can ask for any of the 92 supported languages.
+It fetches the source's text (a video's metadata and transcript, a page's main
+text, a file's contents), then asks the LLM for a summary and a list of key
+points. It can also summarize each of a video's chapters, answer your own
+questions and analyze sentiment, tone and rhythm. The output is in English by
+default, but you can ask for any of the 92 supported languages.
 
 This application is meant to work well with local models. It talks to any
 server that offers an OpenAI-compatible API (LM Studio, Ollama, MTPLX, or
@@ -17,17 +18,37 @@ in-process, with no server at all. On macOS 27 it can use Apple's own
 on-device model through `fm serve` (see the
 [full documentation](docs/docs_EN.md#apples-on-device-model-macos-27)).
 
-```
-  Video Title Here
-  Channel Name  ·  Dur. 34m10  ·  12 chapters  ·  2026-10-30
+![The web page with a finished report open: the summary tab, the stored reports on the left, and the report's tabs and title bar](docs/screenshots/web-ui-summary.png)
 
-  <streaming summary text in the requested language>
+## What it does
 
-  <streaming key points>
-```
+- **Sources.** YouTube videos (with their chapters, transcript and thumbnail),
+  any webpage, local text files (`.txt`, `.md`, `.html`, …) and pasted text.
+  The CLI works out which one you mean from what you give it; the web page has
+  a tab per source.
+- **What to generate.** A summary, key points, a summary of each chapter (each
+  linking to the moment in the video where it starts), answers to your own
+  questions (up to 10), and an analysis of sentiment, tone and rhythm — which
+  the web page also draws as a speaking-pace chart along the video. Five
+  verbosity levels (`xs` to `xl`).
+- **Languages.** 92 output languages (`-l pt-pt`, `-l es`, `-l zh-cn`); the
+  transcript language follows the video where it offers one.
+- **Models.** Any OpenAI-compatible server (LM Studio, Ollama, MTPLX, OpenAI,
+  or any `custom` address), MLX in-process on Apple Silicon, and Apple's
+  on-device model on macOS 27. With no option it finds a running local server
+  by itself, and partial model names are matched (`-m qwen3.8`).
+- **Long transcripts.** Processed in parts, at the video's chapters, and then
+  condensed into the summary, so nothing is left out.
+- **Cache and history.** A local SQLite cache (video info, transcripts) and a
+  report history shared by the CLI and the web page: asking for the same thing
+  again shows the stored report at once, with no LLM and no network.
+- **Chat.** Follow-up questions about a source: in the terminal with `-c` (or
+  `--from-history` to continue a stored report), and in the web page's chat
+  tab, where conversations can be saved to the history.
+- **Output.** Streaming terminal output, Markdown or JSON; save to a file;
+  optional timing and token statistics.
 
-
-## Full Documentation:
+## Full documentation:
  * [English](docs/docs_EN.md)
 
 Please refer to the above link if you want to know about all the options
@@ -59,11 +80,13 @@ python3 -m venv .venv
 .venv/bin/pip install -e .
 ```
 
-To run local MLX models in-process on Apple Silicon (no server needed), add the
-`[mlx]` extra:
+Two optional extras: `[mlx]` to run MLX models in-process on Apple Silicon (no
+server needed), and `[web]` for the recommended web server (Starlette +
+uvicorn; without it the page still runs on Python's built-in HTTP server):
 
 ```
 .venv/bin/pip install -e ".[mlx]"
+.venv/bin/pip install -e ".[web]"
 ```
 
 It can be a good idea to keep this kind of Python app isolated in its own
@@ -127,23 +150,51 @@ tells you whether a model fits. Two alternatives also work with no option:
   [Apple's on-device model](docs/docs_EN.md#apples-on-device-model-macos-27)).
 
 
+## Configuration
+
+Nothing needs to be configured to start: with no option, `skim` finds a running
+local server (LM Studio, MTPLX, Ollama and, on macOS 27, `fm serve`, in this
+order) and uses the model it has loaded. It never loads a model by itself
+(Ollama is the one exception: see
+[Finding a server](docs/docs_EN.md#finding-a-server)).
+
+To change the defaults, use the command line or the environment variables; the
+command line wins, and an empty value counts as not set:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `LLM_PROVIDER` | find a running server | Provider preset name |
+| `LLM_MODEL` | auto | Model name (partial names are matched) |
+| `LLM_API_BASE` | the preset's URL | Base URL override |
+| `LLM_API_KEY` | `no-key` | API key |
+| `LLM_MAX_TOKENS` | 4096 (16384 with `--think`) | Reply limit per request |
+| `SKIM_CACHE_DIR` | the system cache folder | Where the YouTube cache lives |
+| `SKIM_DATA_DIR` | the system data folder | Where the report history lives |
+
+The cache lives in the system cache folder (`~/Library/Caches/skim-this` on
+macOS, `~/.cache/skim-this` on Linux) and the report history in the system data
+folder (`~/Library/Application Support/skim-this` on macOS,
+`~/.local/share/skim-this` on Linux). The web page keeps its own settings
+(provider, model, theme…) in `web-settings.json` in the data folder; the CLI
+does not read them, and vice versa.
+
+
 ## How to use
 
 The most simple form of usage is to type a simple command in the shell, passing
 the address of a YouTube video as an argument. Most address formats are
 accepted (`youtube.com/watch?v=`, `youtu.be/`, `/shorts/`, `/live/`, and others),
-and so is a bare 11-character video ID.
+and so is a bare 11-character video ID. Any other http(s) address is taken as a
+webpage, and a local file path as a text file; the source can also be given
+explicitly with `--video`, `--webpage`, `--input-file` or `--text` (`-t`, with
+`-` reading the text from stdin).
 
-By default, this utility looks for an LLM server running on your own machine
-(LM Studio, MTPLX, Ollama and, on macOS 27, `fm serve`, in this order), uses the
-model it has loaded, and shows a summary and a list of key points, in English,
-as they are being written. It never loads a model by itself (Ollama is the one
-exception: see
-[Finding a server](docs/docs_EN.md#finding-a-server)). If you already have a
-report for that video, it is shown again at once, with no server needed. You
-can pick a provider with `-p`, a model with `-m` (a partial name is enough,
-like `-m qwen3.8`), and the output language with `-l` (an ISO code like
-`pt-pt`, `es` or `zh-cn`).
+By default, this utility uses the model the local server has loaded, and shows
+a summary and a list of key points, in English, as they are being written. If
+you already have a report for that source with the same options, it is shown
+again at once, with no server needed. You can pick a provider with `-p`, a
+model with `-m` (a partial name is enough, like `-m qwen3.8`), and the output
+language with `-l` (an ISO code like `pt-pt`, `es` or `zh-cn`).
 
 If the transcript is too long for the model, it is processed in parts (at the
 video's chapters, when it has them), and the summary is written from the notes
@@ -177,11 +228,26 @@ skim 'https://youtu.be/dQw4w9WgXcQ'
 Get the summary in European Portuguese, followed by the time each step took:
 
 ```
-skim -l pt-pt -t 'https://youtu.be/dQw4w9WgXcQ'
+skim -l pt-pt -tm 'https://youtu.be/dQw4w9WgXcQ'
 ```
 
 ```
 skim --lang pt-pt --timing 'https://youtu.be/dQw4w9WgXcQ'
+```
+
+
+Summarize a webpage, a text file or pasted text:
+
+```
+skim 'https://example.com/some/article'
+```
+
+```
+skim --input-file notes.md
+```
+
+```
+skim -t - < pasted-text.txt
 ```
 
 
@@ -249,6 +315,30 @@ skim --no-llm -f json 'https://youtu.be/dQw4w9WgXcQ'
 ```
 
 
+After a run, keep asking questions about the same source in the terminal
+(a chat REPL; Ctrl-C stops the current answer, Ctrl-D leaves it):
+
+```
+skim -c 'https://youtu.be/dQw4w9WgXcQ'
+```
+
+To continue a report stored earlier, or to list what is stored:
+
+```
+skim --from-history <key>
+```
+
+```
+skim history
+```
+
+A run started in the web page can be cancelled from the terminal too:
+
+```
+skim --cancel
+```
+
+
 skim keeps the video info and the transcript in a local cache, so the same
 video does not go back to YouTube: the info is kept for 7 days and the
 transcript for good, in the system cache folder (`~/Library/Caches/skim-this`
@@ -313,8 +403,42 @@ Options: `--port` (default 8765), `--server {starlette,stdlib}`,
 [Web interface](docs/docs_EN.md#web-interface) section in the full
 documentation. When no provider, base URL or model is chosen, the page finds a
 running server the same way the command line does (see [Finding a server](#finding-a-server)).
-The page's Settings button opens a side panel with the saved settings and a Storage
-block that clears the YouTube cache or the report history (after a confirmation).
+
+![The run form, with a tab per source: Text, File, Webpage and YouTube](docs/screenshots/web-ui-new-report-form.png)
+
+The page has three areas. On the left, the **stored reports**: every report
+this computer has made, newest first, each row showing its sections, language,
+model and size; a search box filters by title, channel and model, and two
+dropdowns filter by source and by model. Rows of the same source can be grouped
+under one header, and an edit mode renames or deletes them. Opening a row shows
+the stored report at once, with no LLM and no network.
+
+In the middle, the **run form**: a tab per source (pasted text, a file you drop
+in, a webpage URL, a YouTube address), the sections to generate, the language,
+the length, your questions, and checkboxes to ignore the stored report or
+refetch the source. While a run is going, the form becomes the **report**: the
+text appears as it is written, in tabs (Summary, Chapters, Analysis, Chat), with
+a title bar offering Rerun and Copy as Markdown. The analysis tab draws the
+speaking pace along the video (words per minute from the transcript, no model),
+with dashed lines at the chapters; a bar opens the video at that moment. The
+chat tab answers follow-up questions about the source, and saves the
+conversation to the history when you ask it to.
+
+![The chapters tab: each chapter with its start time and a short summary](docs/screenshots/web-ui-chapters.png)
+
+![The analysis tab: sentiment, tone, rhythm and the speaking-pace chart](docs/screenshots/web-ui-analysis.png)
+
+The Settings button opens a panel with the saved settings (provider, API base
+URL, model listed from the server, reply limit, think, theme) and a Storage
+block that clears the YouTube cache or the report history (after a
+confirmation). It also lists the LM Studio, MTPLX and Ollama servers running on
+this computer, with the models they have loaded, and a click uses one. The page
+remembers each provider's address and model, so switching providers does not
+mean typing them again. The page never stores the API key (it comes from
+`LLM_API_KEY` when the server starts), and only answers requests that come from
+this computer, with a token check and a strict Content-Security-Policy.
+
+![The Settings panel: the LLM server, the theme, the running servers and the storage](docs/screenshots/web-ui-settings.png)
 
 
 ## For developers
