@@ -1,0 +1,3531 @@
+/* skim this — the web GUI (32b skeleton, 32d settings, 32h the run, 32i the history, 37 the redesign, 51 report tabs).
+   Every color is a custom property, defined on :root and redefined in the
+   dark scheme; nothing else may name a color.  No web fonts: the page's
+   Content-Security-Policy is default-src 'self', so the system stack. */
+
+/* The hidden attribute always wins: author display rules (the flex
+   layouts of #report, the title bar, the tab bar, the chat section)
+   override the UA's [hidden] { display: none }, which would leave an
+   invisible element occupying its flex space (user, 2026-12-04). */
+[hidden] {
+  display: none !important;
+}
+
+:root {
+  color-scheme: light;
+  /* Neutral light panel (user, 2026-12-04): the full-bleed page read as
+     all white, so the sidebar gets its own light neutral surface — the
+     gray two-tone was rejected and a warm cream wasn't wanted either, so
+     --panel stays a light neutral.  --panel is redefined in the dark
+     scheme (the dark sidebar stays as it was). */
+  --bg: #f2f2f0;
+  --card: #ffffff;
+  --surface: #eaeae6;
+  --panel: #f4f4f4; /* sidebar (desktop) + sticky group header */
+  --border: #dddcd8;
+  --text: #1e1e1c;
+  --muted: #6a6a64;
+  --accent: #3a6ae5;
+  --accent-hover: #2e58c9;
+  --accent-soft: rgba(58, 106, 229, 0.08);
+  --ok: #2e9e5b;
+  --ok-soft: rgba(46, 158, 91, 0.1);
+  --warn: #b97e06;
+  --warn-soft: rgba(185, 126, 6, 0.1);
+  --warn-softer: rgba(185, 126, 6, 0.05);
+  --accent-softer: rgba(58, 106, 229, 0.2);
+  --danger: #c2382f;
+  --danger-soft: rgba(194, 56, 47, 0.08);
+  --focus: #3a6ae5;
+  --on-accent: #ffffff; /* light mode: white text on blue accent */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04);
+  --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.1), 0 4px 16px rgba(0, 0, 0, 0.06);
+  --shadow-glow: 0 0 0 3px var(--accent-soft), 0 0 12px var(--accent-soft);
+  --transition-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-slow: 300ms cubic-bezier(0.4, 0, 0.2, 1);
+  /* The sidebar reads as too narrow on large screens (user, 2026-12-03, list
+     titles truncated at 360px on a ~1720px window): it grows with the
+     viewport, unchanged up to 1200px (360px floor), capped at 450px above
+     1500px (70px less than the original 520px cap, user, 2026-12-03). */
+  --sidebar-w: clamp(360px, 30vw, 450px);
+  --header-h: 56px;
+  --content-max: 780px;
+  /* Helpers: replaced color-mix() with explicit values matching mockup. */
+  --_hover: #f7f7f5;
+  --_dim: rgba(30, 30, 28, 6.3%);
+  --_accent-strong: #2e58c9;
+  --_danger-line: #8b8b87;
+  --_danger-soft-hover: #f7f5f5;
+  --btn-glow: rgba(58, 106, 229, 0.25);
+  --btn-glow-hover: rgba(58, 106, 229, 0.35);
+  --_overlay: rgba(0, 0, 0, 0.75);
+  /* Header: semi-transparent bg + backdrop blur (mockup: color-mix 88% card + blur 12px). */
+  --_header-bg: rgba(255, 255, 255, 0.88);
+  /* Liquid-glass for the sidebar band's buttons (iOS 27 style, user
+     2026-12-04, 12l): a nearly-opaque glass material — a row does not
+     show through, the earlier complaint was exactly that "hole in the
+     glass" — trimmed like the reference: a thin gray rim, a faint
+     specular line on top and a soft wide lift, no heavy bevel; the dark
+     blocks redefine. */
+  --_glass-mat: color-mix(in srgb, var(--card) 88%, transparent);
+  --_glass-hi: rgba(255, 255, 255, 0.4);
+  --_glass-edge: rgba(0, 0, 0, 0.08);
+  /* The soft wide lift every band button casts — the glass ones and the
+     accent pill (New Report, the same sombra, user 2026-12-04); the dark
+     blocks redefine it darker. */
+  --_btn-lift: 0 1px 2px rgba(0, 0, 0, 0.05), 0 3px 10px rgba(0, 0, 0, 0.06);
+  /* The group header's fill (user, 2026-12-04): darker than the panel so
+     the section head reads as a band — still glass, semi-transparent and
+     blurred by the rule below; the dark blocks redefine it. */
+  --_head-fill: color-mix(in srgb, var(--border) 50%, transparent);
+  --_glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), var(--_btn-lift);
+}
+
+/* The dark palette.  Applied when the user forces "dark" in the
+   settings (data-theme="dark", below) or the system is dark and the
+   user has not forced "light" (user, 2026-12-03: the Theme section of
+   the settings was an empty shell — only the title showed). */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0d0d0f;
+    --card: #16161a;
+    --surface: #1a1a1f;
+    --panel: #16161a; /* same as --card: the dark sidebar keeps its surface */
+    --border: #2a2a2e;
+    --text: #e8e8e6;
+    --muted: #888882;
+    --accent: #5b8def;
+    --accent-hover: #7ba4f5;
+    --accent-soft: rgba(91, 141, 239, 0.12);
+    --ok: #4fbf82;
+    --ok-soft: rgba(79, 191, 130, 0.12);
+    --warn: #e0a83f;
+    --warn-soft: rgba(224, 168, 63, 0.12);
+    --warn-softer: rgba(224, 168, 63, 0.06);
+    --accent-softer: rgba(91, 141, 239, 0.2);
+    --danger: #f07167;
+    --danger-soft: rgba(240, 113, 103, 0.08);
+    --focus: #5b8def;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2);
+    --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+    --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.4), 0 2px 8px rgba(0, 0, 0, 0.3);
+    --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.5), 0 4px 16px rgba(0, 0, 0, 0.3);
+    --_hover: #232326;
+    --_dim: rgba(232, 232, 230, 6.3%);
+    --_accent-strong: #7ba4f5;
+    --_danger-soft-hover: #232326;
+    --btn-glow: rgba(136, 176, 255, 0.3);
+    --btn-glow-hover: rgba(136, 176, 255, 0.4);
+    --_overlay: rgba(0, 0, 0, 0.75);
+    --_header-bg: rgba(22, 22, 26, 0.88);
+    --on-accent: #0d0d0f;
+    /* Dark values for the band's glass buttons (see :root). */
+    --_glass-mat: color-mix(in srgb, var(--card) 80%, transparent);
+    --_glass-hi: rgba(255, 255, 255, 0.1);
+    --_glass-edge: rgba(255, 255, 255, 0.14);
+    --_btn-lift: 0 1px 2px rgba(0, 0, 0, 0.5), 0 3px 10px rgba(0, 0, 0, 0.4);
+    --_head-fill: color-mix(in srgb, var(--bg) 85%, transparent);
+    --_glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--_btn-lift);
+  }
+}
+
+/* Forced "dark" from the settings: the same palette regardless of the
+   system.  The forced "light" wins over a dark system (the media above
+   excludes it). */
+:root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0d0d0f;
+    --card: #16161a;
+    --surface: #1a1a1f;
+    --panel: #16161a; /* same as --card: the dark sidebar keeps its surface */
+    --border: #2a2a2e;
+    --text: #e8e8e6;
+    --muted: #888882;
+    --accent: #5b8def;
+    --accent-hover: #7ba4f5;
+    --accent-soft: rgba(91, 141, 239, 0.12);
+    --ok: #4fbf82;
+    --ok-soft: rgba(79, 191, 130, 0.12);
+    --warn: #e0a83f;
+    --warn-soft: rgba(224, 168, 63, 0.12);
+    --warn-softer: rgba(224, 168, 63, 0.06);
+    --accent-softer: rgba(91, 141, 239, 0.2);
+    --danger: #f07167;
+    --danger-soft: rgba(240, 113, 103, 0.08);
+    --focus: #5b8def;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.2);
+    --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+    --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.4), 0 2px 8px rgba(0, 0, 0, 0.3);
+    --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.5), 0 4px 16px rgba(0, 0, 0, 0.3);
+    --_hover: #232326;
+    --_dim: rgba(232, 232, 230, 6.3%);
+    --_accent-strong: #7ba4f5;
+    --_danger-soft-hover: #232326;
+    --btn-glow: rgba(136, 176, 255, 0.3);
+    --btn-glow-hover: rgba(136, 176, 255, 0.4);
+    --_overlay: rgba(0, 0, 0, 0.75);
+    --_header-bg: rgba(22, 22, 26, 0.88);
+    --on-accent: #0d0d0f;
+    /* Dark values for the band's glass buttons (see :root). */
+    --_glass-mat: color-mix(in srgb, var(--card) 80%, transparent);
+    --_glass-hi: rgba(255, 255, 255, 0.1);
+    --_glass-edge: rgba(255, 255, 255, 0.14);
+    --_btn-lift: 0 1px 2px rgba(0, 0, 0, 0.5), 0 3px 10px rgba(0, 0, 0, 0.4);
+    --_head-fill: color-mix(in srgb, var(--bg) 85%, transparent);
+    --_glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--_btn-lift);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* 12l: the #liquid-lens filter's home — zero size, out of the flow,
+   never rendered (its filters are referenced by url(#liquid-lens)). */
+.liquid-lens-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+html,
+body {
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+/* ── the header bar (sticky, 56px, backdrop blur) ───────────────────────────── */
+
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 56px;
+  padding: 0 24px;
+  background: var(--_header-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  font-size: 15px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .bar {
+    background: var(--_header-bg);
+  }
+}
+
+/* Header right group: chip + settings, pushed to the end. */
+.bar-right {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* Icon button (mockup: .icon-btn — flat, 34×34, radii-md, scale on active).
+   Bigger icon (24px) with rounded highlight area on hover. */
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 24px;
+  line-height: 1;
+  border-radius: var(--radius-md);
+  transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.icon-btn:hover {
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+}
+
+.icon-btn:active {
+  transform: scale(0.92);
+}
+
+.icon-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* Pending indicator: the color and the dot follow the state (data-state) —
+   ready (green), processing (amber), streaming (blue), error (red, after a
+   failed run, until a new one starts).  Frosted glass (user, 2026-12-05):
+   the same material as the band buttons (--_glass-*), tinted by the state
+   colour; while a job runs the pill sweeps a sheen across the glass and the
+   dot breathes — the waiting/progress animation (processing calmer,
+   streaming faster). */
+.pending-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--_glass-edge);
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--ok) 10%, var(--_glass-mat));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: var(--_glass-shadow);
+  color: var(--ok);
+  font-size: 11px;
+  font-weight: 600;
+  transition: background-color 0.35s ease, color 0.35s ease;
+}
+
+.pending-indicator::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* The sheen sweep: a narrow bright band rides the glass — background-size
+   300% keeps it fully outside the pill at both ends of the cycle, so the
+   wrap is invisible and the sweep reads as one smooth pass (ease-in-out).
+   The dot breathes with it: waiting (processing) at a calmer pace,
+   streaming faster. */
+.pending-indicator[data-state="processing"] {
+  background-color: color-mix(in srgb, var(--warn) 16%, var(--_glass-mat));
+  background-image: linear-gradient(100deg, rgba(255, 255, 255, 0) 42%, var(--_glass-hi) 50%, rgba(255, 255, 255, 0) 58%);
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  color: var(--warn);
+  animation: shimmer 2.4s ease-in-out infinite;
+}
+
+.pending-indicator[data-state="streaming"] {
+  background-color: color-mix(in srgb, var(--accent) 16%, var(--_glass-mat));
+  background-image: linear-gradient(100deg, rgba(255, 255, 255, 0) 42%, var(--_glass-hi) 50%, rgba(255, 255, 255, 0) 58%);
+  background-size: 300% 100%;
+  background-repeat: no-repeat;
+  color: var(--accent);
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+.pending-indicator[data-state="error"] {
+  background-color: color-mix(in srgb, var(--danger) 14%, var(--_glass-mat));
+  color: var(--danger);
+}
+
+.pending-indicator[data-state="processing"]::before {
+  animation: dot-breathe 1.9s ease-in-out infinite;
+}
+
+.pending-indicator[data-state="streaming"]::before {
+  animation: dot-breathe 1.2s ease-in-out infinite;
+}
+
+/* The idle probe (user, 2026-12-05): while the periodic provider check is
+   in flight the green dot breathes; when the provider does not answer the
+   dot turns red until it answers again. */
+.pending-indicator[data-probe="on"]::before {
+  animation: dot-breathe 1.6s ease-in-out infinite;
+}
+
+.pending-indicator[data-probe="down"]::before {
+  background: var(--danger);
+}
+
+/* One heartbeat on the green dot per successful idle probe (app.js adds the
+   class, a reflow re-triggers it): a visible "checked, alive" pulse every
+   PROBE_INTERVAL_MS while nothing runs. */
+.pending-indicator.probe-ping::before {
+  animation: dot-ping 0.7s ease-out 1;
+}
+
+@keyframes dot-ping {
+  0%, 100% { transform: scale(1); }
+  45% { transform: scale(1.8); }
+}
+
+/* bubble-in: chat bubble entrance (mockup: 300ms ease-out, opacity + translateY). */
+@keyframes bubble-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* pulse-stop: danger stop button pulse (mockup: 1.2s box-shadow pulse). */
+@keyframes pulse-stop {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(194, 56, 47, 0.2); }
+  50%      { box-shadow: 0 0 0 4px rgba(194, 56, 47, 0.15); }
+}
+
+/* shimmer-pulse: active report tab shimmer (mockup: 2.5s opacity 0→1→0). */
+@keyframes shimmer-pulse {
+  0%, 100% { opacity: 0; }
+  50%      { opacity: 1; }
+}
+
+/* The stop square follows the pill's state color (amber while
+   processing, blue while streaming, red on error) instead of being
+   red at all times (user screenshot, 2026-12-02). */
+.pending-cancel-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  justify-content: center;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.pending-cancel-btn:hover {
+  background: var(--_dim);
+}
+
+.pending-cancel-btn:active {
+  transform: scale(0.92);
+}
+
+/* The stop square only shows while a run is active (display:inline-flex
+   above would otherwise override the UA [hidden] rule). */
+.pending-cancel-btn[hidden] {
+  display: none;
+}
+
+/* Copy button feedback states. */
+.btn.copied {
+  color: var(--ok);
+}
+.btn.failed {
+  color: var(--danger);
+}
+
+.bar .logo {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, var(--accent), var(--accent-hover));
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  cursor: default;
+  user-select: none;
+}
+
+.bar .logo svg {
+  width: 18px;
+  height: 18px;
+}
+
+.bar h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+/* The server chip shares the pill's frosted glass (user, 2026-12-05:
+   "as duas bolhas no canto superior direito ... vidro fosco tipo iOS 27"). */
+.bar .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--_glass-edge);
+  border-radius: 999px;
+  background-color: var(--_glass-mat);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: var(--_glass-shadow);
+  font-size: 13px;
+  color: var(--muted);
+  transition: background-color 0.35s ease;
+}
+
+/* Chip dot (matching mockup: 7px). */
+.bar .chip::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.bar .chip.loading::before {
+  background: var(--accent);
+  animation: dot-breathe 1.6s ease-in-out infinite;
+}
+
+#settings-open {
+  margin-left: auto;
+  cursor: pointer;
+}
+
+/* ── Layout: sidebar + main ─────────────────────────────────────────────────── */
+
+main {
+  display: flex;
+  align-items: flex-start;
+  max-width: 1680px;
+  margin: 0 auto;
+  padding: 24px;
+  gap: 24px;
+}
+
+/* Column wrappers for collapsible sidebar (mockup: 360px) */
+.column {
+  flex: 0 0 var(--sidebar-w);
+  max-width: var(--sidebar-w);
+  transition: flex 0.3s ease, max-width 0.3s ease, margin 0.2s ease, opacity 0.2s ease;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Sidebar content — visible when column is expanded */
+.column .sidebar-content {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.2s ease;
+  width: 100%;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  /* No flex gap (user, 2026-12-04): .sidebar-top and #history are the two
+     children; the 16px that used to separate the buttons from "Stored
+     reports" is now .sidebar-card's own margin-bottom, so the band and
+     the list touch (the band's frost reaches the list's first row). */
+  gap: 0;
+}
+
+/* Expanded sidebar: 360px (mockup), visible content */
+.column.expanded {
+  flex: 0 0 var(--sidebar-w);
+  max-width: var(--sidebar-w);
+  border-right: 1px solid var(--border);
+  box-shadow: none;
+  background: var(--surface);
+}
+
+.column.expanded .sidebar-content {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* The left margin of the sidebar matches the layout without it (main's
+   24px padding alone): 24px + 16px read as too wide (user, 2026-12-03). */
+.column .sidebar-content {
+  padding: 16px 16px 16px 0;
+}
+
+/* Desktop: the header toggle slides the sidebar out of the flow
+   (mockup .sidebar.collapsed). Mobile uses .expanded instead (768px
+   media query, fixed overlay), so this is scoped to > 768px.  The
+   full-bleed layout has no gap to cancel, so only the left margin is
+   negative; #main-content takes over the 24px left margin (the padding
+   it used to get from main, before the full-bleed change) while the
+   sidebar is hidden (user, 2026-12-04). */
+@media (min-width: 769px) {
+  .column.collapsed {
+    margin-left: calc(-1 * var(--sidebar-w));
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .column.collapsed + #main-content {
+    margin-left: 24px;
+  }
+}
+
+/* The header button lights up while the sidebar is hidden (mockup). */
+#sidebar-toggle.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* Main content area */
+#main-content {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+/* ── Cards (mockup: border + radius-lg 12 + shadow-md) ──────────────────────── */
+
+.card {
+  border-radius: 12px;
+  padding: 0;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+}
+
+/* ── Run form (matching mockup: card with 24px padding) ─────────────────────── */
+
+#run {
+  padding: 24px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+}
+
+label {
+  display: block;
+  margin: 16px 0 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+  color: var(--text);
+  cursor: pointer;
+}
+
+input,
+select,
+textarea {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+  outline: none;
+}
+
+textarea {
+  height: auto;
+  min-height: 80px;
+  padding: 12px;
+  line-height: 1.5;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  resize: vertical;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+  outline: none;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.65;
+}
+
+input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--focus);
+  box-shadow: var(--shadow-glow);
+}
+
+.duet {
+  display: flex;
+  gap: 12px;
+}
+
+.duet-cell {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.duet-cell.shrink {
+  flex: 0 1 auto;
+}
+
+.duet-cell .btn {
+  width: 100%;
+}
+
+/* Sections as flat pills (matching mockup) */
+#sections {
+  margin: 12px 0 0;
+  padding: 0;
+  border: none;
+}
+
+#sections legend {
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+#sections label {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  margin: 0 6px 6px 0;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--text);
+  cursor: pointer;
+  position: relative;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+#sections label input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+#sections label:has(input:checked) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+#sections label:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* ── Configuration grid (Language + Length in a compact row) ────────────────── */
+
+.config-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 16px;
+  margin: 12px 0 4px;
+  padding: 0;
+}
+
+.config-grid .config-item {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0;
+}
+
+.config-grid select {
+  height: 40px;
+  font-size: 14px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  cursor: pointer;
+}
+
+.config-grid select:focus {
+  border-color: var(--focus);
+}
+
+/* ── Questions section ──────────────────────────────────────────────────────── */
+
+.questions-label {
+  display: block;
+  margin: 14px 0 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+#questions {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--card);
+  resize: vertical;
+}
+
+#questions:focus {
+  border-color: var(--accent);
+}
+
+/* ── Buttons (mockup: height 40, radius-md, hover = border bg, primary radius-lg + glow) ── */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
+}
+
+.btn:hover {
+  background: var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  border-radius: 12px;
+  box-shadow: var(--btn-glow);
+}
+
+.btn.primary:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  box-shadow: var(--btn-glow-hover);
+}
+
+.btn.primary:active {
+  background: var(--_accent-strong);
+}
+
+.btn.danger {
+  background: var(--danger-soft);
+  border-color: var(--_danger-line);
+  color: var(--danger);
+}
+
+.btn.danger:hover {
+  background: var(--_danger-soft-hover);
+}
+
+/* stop-btn: danger-styled stop button with pulse animation (mockup: .btn.stop-btn). */
+.btn.stop-btn {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger);
+  font-weight: 700;
+  animation: pulse-stop 1.2s ease-in-out infinite;
+}
+
+.btn.stop-btn:hover {
+  background: var(--danger);
+  color: #fff;
+}
+
+.btn.stop-btn.small {
+  font-size: 12px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+}
+
+.btn.stop-btn.icon-btn {
+  width: 44px;
+  padding: 0 10px;
+  justify-content: center;
+}
+
+.btn.small {
+  padding: 0 10px;
+  height: 32px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+/* Icon-only buttons (no text label) */
+.btn.icon-only {
+  padding: 0 10px;
+  width: 44px;
+  justify-content: center;
+}
+
+.btn.icon-only .icon-label {
+  display: none;
+}
+
+.form-status {
+  margin: 12px 0 0;
+  min-height: 18px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* ── Report (matching mockup: card with surface, 12px radius, 1px border) ────── */
+
+#report {
+  padding: 0;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+}
+
+#report-hint {
+  margin: 4px 0;
+  color: var(--muted);
+}
+
+/* ── Result text (matching mockup: 15px, 1.7 line) ──────────────────────────── */
+
+#result {
+  font-size: 15px;
+  line-height: 1.7;
+  /* Same horizontal padding as the report panels, so the running view
+     matches the finished view (image no longer touches the card edge,
+     user screenshot, 2026-12-02).  No bottom padding: while a run is in
+     flight the only children that can show here are notices (they carry
+     their own margins), and at the terminal the whole container is hidden
+     - an empty padded box left a white band under the tab bar (user,
+     2026-12-02). */
+  padding: 0 16px;
+}
+
+#result .text {
+  max-width: var(--content-max);
+  white-space: pre-line;
+}
+
+/* 51-03: links the LLM puts in an answer or a chat bubble */
+#result .text a,
+#result .chat-assistant a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+#result .text a:hover,
+#result .chat-assistant a:hover {
+  text-decoration: underline;
+}
+
+/* Title: rendered in #result for DOM/test compatibility, but visually the
+   title lives in #report-title (card header).  Hidden here to avoid
+   duplication during a run (user screenshot, 2026-12-02). */
+#result .title {
+  display: none;
+}
+
+/* ── Report title (no band: aligned with the mockup, decision A2 2026-11-30) ─
+   One row with the toolbar buttons (user, 2026-12-04): the separate rows
+   left too much whitespace at the top of the right panel. */
+
+.report-title-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 24px;
+}
+
+.report-title {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-title a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.report-title a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+/* ── Result blocks (general) ────────────────────────────────────────────────── */
+
+#result {
+  max-width: var(--content-max);
+}
+
+#result > div {
+  margin-bottom: 10px;
+}
+
+/* ── Video header (matching mockup: gap 16px, 16px margin) ──────────────────── */
+
+#result .video-header {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  margin: 10px 0 6px;
+  max-width: var(--content-max);
+}
+
+/* While a run is in flight the visible card lives in the summary panel:
+   the #result copy (kept for DOM/test compatibility) sits above the tab
+   panels, so leaving it visible would show the video band on EVERY tab
+   (user, 2026-12-02).  At the terminal #result is hidden entirely. */
+#report.busy #result .video-header {
+  display: none;
+}
+
+/* Thumbnail image: mockup .video-thumb (400x225, radius-lg 12px) — the
+   running view matches the finished view (user screenshot, 2026-12-02). */
+#result .video-header img {
+  width: 400px;
+  height: 225px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+  flex: none;
+  cursor: pointer;
+}
+
+#result .video-header .header-info {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 14px;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#result .video-header .header-meta {
+  line-height: 1.3;
+  color: var(--text);
+  font-weight: 500;
+  font-size: 14px;
+}
+
+/* Duration: its own line (user, 2026-12-06) — same look as the meta line. */
+#result .video-header .header-duration {
+  font-size: 13px;
+  opacity: 0.8;
+}
+
+#result .video-header .header-channel {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+}
+
+#result .video-header .header-stats {
+  opacity: 0.8;
+  font-size: 13px;
+}
+
+/* Chapter count: its own plain line above the transcript link (user,
+   2026-12-02) — same weight as the stats line. */
+#result .video-header .header-chapters {
+  font-size: 13px;
+  opacity: 0.8;
+}
+
+#result .video-header .header-extra {
+  opacity: 0.65;
+  font-size: 11px;
+}
+
+#result .video-header .header-cache,
+#result .video-header .header-prov {
+  display: block;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+#result .video-header .transcript-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-size: 13px;
+}
+
+#result .video-header .transcript-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 640px) {
+  #result .video-header {
+    flex-direction: column;
+  }
+  #result .video-header img {
+    width: 100%;
+    max-width: 480px;
+  }
+  /* Panel video header: also stack on mobile. */
+  .report-tab-panel .video-header {
+    flex-direction: column;
+  }
+  .report-tab-panel .video-header img {
+    width: 100%;
+    max-width: 480px;
+    border-radius: 0;
+  }
+}
+
+/* ── Transcript popup ──────────────────────────────────────────────────────────── */
+
+.transcript-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--_overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+  backdrop-filter: blur(4px);
+}
+
+.transcript-modal {
+  background: var(--card);
+  border-radius: 8px;
+  padding: 24px 28px;
+  max-width: 1100px;
+  max-height: 85vh;
+  overflow-y: auto;
+  width: 95%;
+  box-shadow: var(--shadow-lg);
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", "Fira Code",
+    "JetBrains Mono", "Consolas", monospace;
+  border: 1px solid var(--border);
+}
+
+.transcript-modal h3 {
+  margin: 0 0 16px;
+  font-size: 18px;
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.transcript-body {
+  max-height: 65vh;
+  overflow-y: auto;
+  margin: 0 0 16px 0;
+  padding-right: 4px;
+}
+
+.transcript-bucket {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.15);
+}
+
+.transcript-bucket:last-child {
+  border-bottom: none;
+  padding-bottom: 8px;
+}
+
+.transcript-content {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.transcript-chapter-title {
+  flex: 0 0 100%;
+  min-width: 0;
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--accent);
+  margin: 2px 0 4px 0;
+  padding: 0 0 0 8px;
+}
+
+.transcript-timestamp {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 4px 6px 4px 8px;
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", "Fira Code",
+    "JetBrains Mono", "Consolas", monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+  line-height: 1;
+}
+
+.transcript-timestamp a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.transcript-timestamp a:hover {
+  text-decoration: underline;
+  color: var(--accent-strong, var(--accent));
+}
+
+.transcript-chapter-bucket {
+  border-bottom: none;
+}
+
+.transcript-line {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.65;
+  margin: 0 0 2px 0;
+  color: var(--text);
+}
+
+.transcript-empty {
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 14px;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.transcript-text {
+  white-space: pre-line;
+  font-size: 14px;
+  line-height: 1.6;
+  max-height: 60vh;
+  overflow-y: auto;
+  margin: 0 0 12px 0;
+}
+
+/* Links inside the description popup. */
+.transcript-modal a {
+  color: var(--accent);
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.transcript-modal a:hover {
+  text-decoration: underline;
+}
+
+.transcript-link {
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+  font-size: 14px;
+  display: inline-block;
+  margin-top: 4px;
+}
+
+/* Meta and source lines (the "From the history" and "From the cache"
+   lines) are also routed to the summary panel, where they show under the
+   header card.  Hide the #result copy: it sat above the panels and
+   repeated on every tab (user, 2026-12-02).  The nodes stay in the DOM
+   for the page tests. */
+#result .meta,
+#result .source {
+  display: none;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* Section headings (SUMMARY, KEY POINTS, …): in #result for DOM/test
+   compatibility only.  The panel view has no section titles, so these are
+   hidden to keep the running view consistent with the finished view
+   (user screenshot, 2026-12-02). */
+#result .heading {
+  display: none;
+}
+
+#key-note {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+#result .question {
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+  max-width: var(--content-max);
+  word-break: break-word;
+  border: 1px solid var(--border);
+}
+
+#result .question + .text {
+  margin-top: 6px;
+}
+
+/* The running stage is the header pill's text (app.js, updateHeaderPending);
+   there is no in-content progress chip. */
+
+/* The busy pulse dot (#report.busy::after): sets --pulse-scale for its size. */
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.6; transform: scale(var(--pulse-scale, 1)); }
+}
+
+/* dot-breathe: the pending pill's and the server chip's dot breathe while
+   a job runs — scale + opacity.  An independent animation on purpose: the
+   busy `pulse` is scoped to #report.busy (test_a_pulse_used_only_while_busy). */
+@keyframes dot-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(1.5); }
+}
+
+/* shimmer: the soft highlight sweeping across the pill (processing and
+   streaming). With background-size: 200%, 100%→0% keeps the gradient covering
+   the pill the whole cycle (a wider sweep leaves it uncovered). */
+@keyframes shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+
+#result .notice {
+  margin-top: 10px;
+  padding: 12px 16px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  font-size: 15px;
+  max-width: var(--content-max);
+  border: 1px solid var(--border);
+}
+
+#result .error {
+  padding: 12px 16px;
+  border-radius: 6px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 15px;
+  max-width: var(--content-max);
+  border: 1px solid var(--_danger-line);
+}
+
+/* Rerun button: float to the right. */
+#report-rerun {
+  margin-left: auto;
+}
+
+/* Report title bar: the small buttons sit at the row's end. */
+.report-title-bar .btn {
+  font-size: 12px;
+  padding: 0 8px;
+  height: 32px;
+}
+
+/* Button captions (visible text next to icon). */
+.report-title-bar .btn .btn-caption {
+  margin-left: 4px;
+  font-weight: 500;
+}
+
+/* Copy button tooltip indicator. */
+.copy-feedback {
+  font-size: 11px;
+  color: var(--ok);
+  padding: 0 8px;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  white-space: nowrap;
+}
+
+.copy-feedback.visible {
+  opacity: 1;
+}
+
+#result .cancelled {
+  color: var(--muted);
+  max-width: var(--content-max);
+}
+
+#result .done {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* Section blocks hidden in #result (rendered in per-tab panels for tab
+   navigation).  .item is here too: key points are drawn in the summary panel
+   as a <ul>, and a copy in #result would show them twice while streaming.
+   .question: the form questions are drawn in the chat panel as bubbles, and
+   the copy in #result showed them on every tab while a run was in flight
+   (user, 2026-12-03).  The block stays in the DOM for the page tests. */
+#report #result > :is(.summary, .chapter, .question, .chat-user, .chat-assistant, .text, .analysis, .pace, .item) {
+  display: none;
+}
+
+/* At the terminal the panels handle everything, so hide the whole #result
+   container - hiding only its children left the container's padding band
+   under the tab bar (user, 2026-12-02).  The children stay in the DOM for
+   the page tests. */
+.report:not(.busy) #result {
+  display: none;
+}
+
+#result .item {
+  position: relative;
+  padding-left: 20px;
+}
+
+#result .item::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+#result .chapter {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  max-width: var(--content-max);
+}
+
+#result .chapter:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+#result .time {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+#result .chapter a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+#result .chapter a:hover {
+  text-decoration: underline;
+}
+
+#result .chapter .ch-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.report-tab-panel .chapter .time {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(58, 106, 229, 0.12);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+/* Chapter card in per-tab panels: mockup .chapter-item — thumbnail left,
+   text column right (time pill + title, desc below as a sibling). */
+.report-tab-panel .chapter {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  margin-top: 10px;
+}
+
+.report-tab-panel .chapter:first-child {
+  margin-top: 10px;
+}
+
+.report-tab-panel .chapter:not(:first-child) {
+  margin-top: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.report-tab-panel .chapter .chapter-thumb {
+  width: 120px;
+  height: 68px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 8px;
+  flex: none;
+}
+
+.report-tab-panel .chapter .ch-title {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* Chapter summary: styled as the bottom part of the chapter card (follows .chapter). */
+.report-tab-panel .chapter + .text {
+  margin-top: 0;
+  padding: 2px 12px 8px;
+  font-size: 14px;
+  color: var(--muted);
+  border: none;
+  background: transparent;
+}
+
+/* ── Analysis cards (user, 2026-12-05: fill the window) ───────────────────────
+   Columns follow the window width, not the card count: auto-fit made the cards
+   narrower the wider the window (the rhythm card's full-row span kept every
+   empty track alive).  Explicit steps: one column; from 700px two (the rhythm
+   card spans the row); from 1500px three (all three cards in one row). */
+
+.analysis {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  max-width: var(--content-max);
+}
+
+@media (min-width: 700px) {
+  .analysis {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .dimension.rhythm {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (min-width: 1500px) {
+  .analysis {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .dimension.rhythm {
+    grid-column: auto;
+  }
+}
+
+.dimension {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.dimension:hover {
+  border-color: var(--accent);
+  box-shadow: var(--_btn-lift);
+}
+
+.dimension-name {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: 0 0 6px 0;
+  text-transform: uppercase;
+}
+
+.scale-name {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin: 0 0 4px 0;
+}
+
+.summary {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 4px 0;
+}
+
+.dimension.tone:has(.scale.formality) .summary {
+  display: none;
+}
+
+.notes {
+  font-size: 14px;
+  margin: 4px 0;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0 0;
+  gap: 6px;
+}
+
+.chips li {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--_accent-strong);
+  border: 1px solid var(--border);
+}
+
+.dimension.rhythm .chips li {
+  margin-top: 28px;
+}
+
+.scale.sentiment {
+  padding-bottom: 4px;
+}
+
+.track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  margin-top: var(--space-3);
+}
+
+.marker {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--card);
+}
+
+.marker-label {
+  position: absolute;
+  bottom: 14px;
+  transform: translateX(-50%);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 20px;
+}
+
+.scale.formality {
+  padding-bottom: 4px;
+}
+
+.steps {
+  display: flex;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  gap: 4px;
+}
+
+.steps li {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 12px;
+  padding: 3px 4px;
+  border-radius: 4px;
+  background: var(--border);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.steps li.current {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+  border-color: var(--accent);
+}
+
+/* ── Stored reports / history (matching mockup: flat, no card) ──────────────── */
+
+#history {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+/* The sidebar heading is a section label (the run form's VIDEO / SECTIONS
+   pattern), not a 22px page title (user, 2026-12-03). */
+.sidebar-top .card-head h2 {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+#history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 480px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Metadata badges on history items (matching mockup: full-width, 12px 16px padding, 8px radius, 13px). */
+#history-list li button {
+  width: 100%;
+  min-height: auto;
+  padding: 12px 16px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+/* Rows carry no .btn class, so .btn:hover never applied: the pointer
+   feedback is its own rule (user, 2026-12-03). */
+#history-list li button:hover {
+  background: var(--border);
+}
+
+#history-list li button .title {
+  font-weight: 600;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Metadata badges on history items (model, date, settings). */
+#history-list li button .detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.3;
+  padding-top: 2px;
+  align-items: center;
+}
+
+/* Small badge for source type and sections (matching mockup: radii 3). */
+#history-list li button .detail .badge {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+}
+
+/* Date — subtle, small text, on its own line below the badges. */
+#history-list li button .meta-date {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+#history-list li button .meta-model {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(128, 128, 128, 0.12);
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: ui-monospace, "SF Mono", monospace;
+  letter-spacing: 0.02em;
+}
+
+/* Separator between metadata items. */
+#history-list li button .meta-sep {
+  opacity: 0.4;
+  margin: 0 2px;
+}
+
+/* 1i: the group header (Group by source) — a sticky line over the rows of
+   one source: the source's title plus how many rows it holds.  A group
+   down to a single visible row has no header (the solo row stays flat,
+   the header would only add noise).  A gray line separates the groups
+   (user, 2026-12-04).  Frosted glass (user, 2026-12-04): the background
+   is semi-transparent and blurs what scrolls under it, so the header
+   shifts as the rows pass.  The fill is a per-theme token
+   (--_head-fill), darker than the panel so the head reads as a band
+   (user, 2026-12-04). */
+#history-list li.group-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 16px 4px;
+  border-top: 1px solid var(--border);
+  /* Emphasized a little more (user, 2026-12-04, 12k): the title reads as
+     a section head — full-contrast var(--text) at 12px/700 (was 11px/600
+     in muted); the count stays quiet in muted (below). */
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text);
+  background: var(--_head-fill);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* The first group sits against the filter row — no line above it. */
+#history-list li.group-head:first-child {
+  border-top: none;
+  padding-top: 4px;
+}
+
+/* The heads stacked under the topmost one are hidden by the scroll
+   handler (app.js syncStuckHeads, user 2026-12-05): only one head
+   shows at the top, so the stack never shows through the glass. */
+#history-list li.group-head.head-hidden {
+  visibility: hidden;
+}
+
+#history-list li.group-head .group-count {
+  /* The title moved to var(--text) (user, 2026-12-04): the count stays quiet. */
+  font-weight: 500;
+  color: var(--muted);
+}
+
+/* The source's badge, moved here from the rows (user, 2026-12-04): it keeps
+   the rows' quiet look — no uppercase, no head's weight or tracking. */
+#history-list li.group-head .history-badge {
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+/* The group's checkbox (edit mode): selects the whole group at once,
+   a mixed state for a partial selection (user, 2026-12-04). */
+#history-list li.group-head input[type="checkbox"] {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+
+/* Edit mode: checkboxes in the history list */
+#history-list li input[type="checkbox"] {
+  margin-right: 8px;
+  vertical-align: middle;
+}
+
+#history-list li.selected {
+  background-color: var(--accent-soft);
+}
+
+/* Edit mode: the row is a flex line — checkbox, content, per-row rename. */
+#history-list li.editing {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+#history-list li.editing input[type="checkbox"] {
+  margin-right: 0;
+  margin-top: 15px;  /* the row button's border+padding (13px) + center on its title line */
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+/* 1i (user, 2026-12-04): the rows of a group are sub-entries of the
+   header — in edit mode their checkboxes indent under the header's title
+   (the header's padding 16 + its checkbox 13 + the gap 8). */
+#history-list li.editing.in-group input[type="checkbox"] {
+  margin-left: 37px;
+}
+
+#history-list li.editing > button:not(.row-rename) {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Per-row rename: one entry at a time, edit mode only. */
+#history-list li .row-rename {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-top: 11px;  /* centered on the row's title line (button border+padding 13px) */
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color var(--transition-fast), border-color var(--transition-fast);
+}
+
+#history-list li .row-rename:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+/* ── Settings panel ─────────────────────────────────────────────────────────── */
+
+#settings-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--_dim);
+  backdrop-filter: blur(8px);
+  z-index: 99;
+  display: none;
+}
+
+#settings-backdrop[hidden] {
+  display: none;
+}
+
+#settings-backdrop:not([hidden]) {
+  display: block;
+}
+
+#settings-panel {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 4vh;
+  z-index: 100;
+  pointer-events: none;
+}
+
+#settings-panel > .card-body {
+  pointer-events: auto;
+  background: var(--card);
+  border-radius: 16px;
+  width: min(720px, 95%);
+  max-height: 85vh;
+  overflow-y: auto;
+  box-shadow: var(--shadow-xl);
+  border: 1px solid var(--border);
+}
+
+#settings-panel[hidden] {
+  display: none;
+}
+
+#settings-panel .panel-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 24px 16px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.panel-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+#settings {
+  padding: 8px 16px 16px;
+}
+
+#settings h3,
+#storage h3,
+#servers h3,
+#themes h3 {
+  margin: 24px 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+#servers {
+  padding: 0 16px 10px;
+  border: none;
+  background: transparent;
+}
+
+#servers-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+#servers-list li {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+#servers-list li button {
+  width: 100%;
+  min-height: 40px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+#servers-list li button:hover {
+  background: var(--_hover);
+  border-color: var(--border);
+}
+
+#storage {
+  padding: 0 16px 16px;
+  border: none;
+  background: transparent;
+}
+
+.store-block {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.store-block.danger {
+  border: 1px solid var(--danger);
+}
+
+.store-name {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.store-desc {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.store-count {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.store-block .btn {
+  width: 100%;
+  margin-top: 10px;
+}
+
+.store-confirm {
+  margin: 16px 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.store-confirm p {
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+
+/* ── Footer (the page footer moved to the settings panel, user 2026-12-04) ──── */
+
+#settings-panel footer {
+  padding: 16px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ── Focus (mockup: focus = accent) ─────────────────────────────────────────── */
+
+:is(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* ── Report tab bar (matching mockup: gap 4px, 16px padding) ────────────────── */
+
+.report-tab-bar {
+  display: flex;
+  gap: 4px;
+  padding: 12px 16px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.report-tab-btn {
+  background: transparent;
+  border: none;
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 12px;
+  white-space: nowrap;
+  position: relative;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.report-tab-btn:hover {
+  color: var(--text);
+}
+
+.report-tab-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Unread indicator: small dot on the tab badge */
+.report-tab-btn .unread-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: none;
+}
+
+/* The dot only shows on background tabs: content streaming into the
+   active tab is being read, not unread (user screenshot, 2026-12-02). */
+.report-tab-btn:not(.active)[data-unread="true"] .unread-dot {
+  display: block;
+}
+
+.report-panels {
+  padding: 0;
+}
+
+.report-tab-panel {
+  padding: 0 16px 16px;
+  min-height: 0;
+}
+
+.report-tab-panel h3 {
+  margin: 18px 0 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.report-tab-panel h3:first-child {
+  margin-top: 10px;
+}
+
+/* Panel version of video header card (in report-panels). */
+.report-tab-panel .video-header {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  margin: 10px 0 6px;
+  max-width: var(--content-max);
+}
+
+/* Thumbnail image: mockup .video-thumb (400x225, radius-lg 12px). */
+.report-tab-panel .video-header img {
+  width: 400px;
+  height: 225px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+  flex: none;
+  cursor: pointer;
+}
+
+.report-tab-panel .video-header .header-info {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 14px;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.report-tab-panel .video-header .header-meta {
+  line-height: 1.3;
+  color: var(--text);
+  font-weight: 500;
+  font-size: 14px;
+}
+
+/* Duration: its own line (user, 2026-12-06). */
+.report-tab-panel .video-header .header-duration {
+  font-size: 13px;
+  opacity: 0.8;
+}
+
+.report-tab-panel .video-header .header-stats {
+  opacity: 0.8;
+  font-size: 13px;
+}
+
+.report-tab-panel .video-header .header-chapters {
+  font-size: 13px;
+  opacity: 0.8;
+}
+
+.report-tab-panel .video-header .header-extra {
+  opacity: 0.65;
+  font-size: 12px;
+}
+
+.report-tab-panel .video-header .header-cache,
+.report-tab-panel .video-header .header-prov {
+  opacity: 0.55;
+  font-size: 11px;
+  font-style: italic;
+}
+
+/* Meta and source lines in the panel (the no-thumbnail layout, and the
+   "Report from history · model · date" line in the header card): the
+   lighter 14px gray the #result copy used, to keep them apart from the
+   main text (user, 2026-12-02). */
+.report-tab-panel .meta,
+.report-tab-panel .source {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.report-tab-panel .video-header .transcript-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-size: 13px;
+}
+
+.report-tab-panel .video-header .transcript-link:hover {
+  text-decoration: underline;
+}
+
+/* Chapters panel: summary + keypoints below video header (mockup). */
+.report-tab-panel .video-header + .summary,
+.report-tab-panel .video-header + :is(.text, .item) {
+  margin-top: 16px;
+}
+
+/* Chapters empty state: note + button to request chapters (mockup). */
+.chapters-empty {
+  text-align: center;
+  padding: 32px 16px;
+  color: var(--muted);
+}
+
+.chapters-empty p {
+  margin: 0 0 16px;
+  font-size: 14px;
+}
+
+/* Analysis empty state: note + button to request analysis (mirror of the
+   chapters one, user, 2026-12-03). */
+.analysis-empty {
+  text-align: center;
+  padding: 32px 16px;
+  color: var(--muted);
+}
+
+.analysis-empty p {
+  margin: 0 0 16px;
+  font-size: 14px;
+}
+
+#report-panels .pace {
+  margin: 0 0 16px 0;
+}
+
+/* ── Tab bar (matching mockup: gap 4px, 16px padding) ──────────────────────── */
+
+.tab-bar {
+  display: flex;
+  gap: 4px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab-btn {
+  background: none;
+  border: none;
+  border-bottom: 1px solid transparent;
+  padding: 12px 16px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 0;
+  transition: color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.tab-btn:hover {
+  color: var(--text);
+}
+
+.tab-btn.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+  border-radius: 12px 12px 0 0;
+  background: var(--surface);
+  box-shadow: 0 -1px 0 var(--border);
+  font-weight: 600;
+}
+
+.tab-panel {
+  display: none;
+}
+
+.tab-panel.active {
+  display: block;
+}
+
+.tab-panel-content {
+  display: none;
+}
+
+.tab-panel-content.visible,
+.tab-panel-content.active {
+  display: block;
+}
+
+/* Compact sidebar button (matching mockup: radii-lg 12px, accent, shadow) */
+
+/* Sidebar action buttons: layout only.  The primary fill comes from
+   .btn.primary (New Report); a plain .btn stays an outline button
+   (New Chat — the user saw two identical blue pills, 2026-12-03). */
+.btn-compact {
+  width: 100%;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 14px;
+  padding: 0 16px;
+  height: 40px;
+  border-radius: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+/* Sidebar search input (matching mockup: 8px radius). */
+.history-search {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  font-size: 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font-family: inherit;
+  outline: none;
+  transition: border-color var(--transition-fast);
+}
+
+.history-search:focus {
+  border-color: var(--focus);
+}
+
+.history-search::placeholder {
+  color: var(--muted);
+  opacity: 0.65;
+}
+
+/* Sidebar card (compact container, matching mockup: flat, no card).
+   New Report and New Chat share one line (user, 2026-12-03). */
+.sidebar-card {
+  padding: 0;
+  border: none;
+  background: transparent;
+  display: flex;
+  gap: 8px;
+  /* The old .sidebar-content flex gap between the buttons and "Stored
+     reports" (the section moved out of the gap's reach, user, 2026-12-04). */
+  margin-bottom: 16px;
+}
+
+.sidebar-card .btn-compact {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  justify-content: center;
+}
+
+/* Sidebar buttons row: two buttons side by side. */
+.sidebar-buttons {
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+}
+
+.sidebar-buttons .btn-compact {
+  flex: 1;
+  width: auto;
+}
+
+/* New Report button (mockup: .btn-new — blue pill, full-width, 40px h). */
+.btn-new {
+  display: block;
+  width: 100%;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  border: none;
+  cursor: pointer;
+  box-shadow: var(--btn-glow);
+  transition: background var(--transition-fast);
+  margin: 0;
+}
+
+.btn-new:hover {
+  background: var(--accent-hover);
+}
+
+/* History toolbar (compact: minimal padding, small controls). */
+.history-toolbar {
+  display: flex;
+  gap: 3px;
+  padding: 4px 4px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* The select/delete toolbar is edit-mode only: the display:flex above would
+   override the hidden attribute without this. */
+#history-toolbar[hidden] {
+  display: none;
+}
+
+/* The edit button (in the filter row) hides when the list is empty: the
+   display:inline-flex of .btn would override the hidden attribute without this. */
+#history-edit[hidden] {
+  display: none;
+}
+
+/* The filter row sits under the search box: no divider of its own. */
+#history-filters {
+  border-top: none;
+  padding-top: 8px;
+}
+
+/* Source and model filters share one line, side by side (the global
+   width:100% on select would stack them). */
+#history-filters #filter-source,
+#history-filters #filter-model {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+
+/* Edit toggles the whole list's mode, it is not a filter: right end of
+   the row. */
+#history-filters #history-edit {
+  margin-left: auto;
+}
+
+/* Edit and Group are icon-only toggles (user, 2026-12-04) — ✎ and ⧉:
+   the on state shows in the accent color, the caption lives in the title. */
+#history-filters #history-edit,
+#history-filters #history-group {
+  width: 26px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1;
+  text-align: center;
+  color: var(--muted);
+}
+
+#history-filters #history-edit[aria-pressed="true"],
+#history-filters #history-group[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* Clear filters reads as a link, not a button (user, 2026-12-03): accent
+   color, underline only on hover. */
+#clear-filters {
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+}
+
+#clear-filters:hover {
+  background: transparent;
+  color: var(--accent-hover);
+  text-decoration: underline;
+  box-shadow: none;
+}
+
+.history-toolbar .btn {
+  font-size: 11px;
+  height: 26px;
+  padding: 0 8px;
+}
+
+.history-toolbar select.btn {
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.history-toolbar .btn {
+  font-size: 12px;
+}
+
+/* ── Pace chart ──────────────────────────────────────────────────────────────── */
+
+.pace {
+  margin: 0 0 16px 0;
+  max-width: var(--content-max);
+}
+
+.pace-chart {
+  position: relative;
+  display: flex;
+  padding-right: 76px;
+}
+
+.pace svg {
+  display: block;
+  width: 100%;
+  height: clamp(140px, 24vh, 300px);
+}
+
+.pace .bar {
+  fill: var(--accent);
+  opacity: 0.45;
+  rx: 1;
+  transition: opacity 0.15s ease;
+}
+
+.pace .bar:hover {
+  opacity: 1;
+}
+
+.pace .mark {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.pace .average {
+  stroke: var(--text);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.pace .grid {
+  stroke: var(--muted);
+  stroke-width: 1;
+  opacity: 0.25;
+  vector-effect: non-scaling-stroke;
+}
+
+.pace .trend {
+  stroke: var(--accent);
+  stroke-width: 2;
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.pace-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  width: 44px;
+  flex: none;
+  padding: 0 4px 0 0;
+}
+
+.pace-scale span {
+  white-space: nowrap;
+  line-height: 1;
+  text-align: right;
+}
+
+.pace-avg {
+  position: absolute;
+  right: 0;
+  font-size: 11px;
+  color: var(--text);
+  padding: 1px 4px;
+  transform: translateY(50%);
+}
+
+.pace-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  padding-left: 44px;
+  padding-right: 76px;
+}
+
+.pace figcaption {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.pace-note {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 4px 0 0 0;
+}
+
+/* Drop zone (matching mockup: 140px min, 12px radius, 24px padding). */
+.drop-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 140px;
+  border: 2px dashed var(--border);
+  border-radius: 12px;
+  padding: 24px;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+  position: relative;
+}
+
+.drop-zone:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: var(--shadow-sm);
+  transform: scale(1.005);
+}
+
+.drop-zone.drag-over {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  border-style: solid;
+}
+
+.drop-zone .file-input {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.drop-zone .file-input:focus ~ .drop-hint {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.drop-hint {
+  font-size: 14px;
+  color: var(--muted);
+  text-align: center;
+  pointer-events: none;
+  line-height: 1.4;
+}
+
+/* Ensure dropzone respects the hidden attribute (CSS .drop-zone { display: flex }
+   would otherwise override the UA stylesheet's hidden → display: none). */
+.drop-zone[hidden] {
+  display: none !important;
+}
+
+#chat {
+  margin-top: 0;
+}
+
+/* Chat input bar (matching mockup: sticky footer, surface bg, border-top). */
+#chat-input-row {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+#chat-input {
+  flex: 1;
+}
+
+#chat-send {
+  white-space: nowrap;
+}
+
+/* Chat message bubbles container (scrollable area, matching mockup: gap 12px).
+   The column gets its own, wider cap than the report body (--content-max):
+   short phrases clustered in the middle of the page (user, 2026-12-05:
+   "positioned by the center of the page ... take more of the available
+   space to the sides"); the bubbles' own caps keep the measure readable. */
+.chat-bubbles {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 8px auto 12px;
+  /* The column fills its panel: as a flex item of a row-flex parent it
+     would otherwise shrink to its content and centre itself (the
+     "bubbles in the middle of the page" look, user 2026-12-05). */
+  width: 100%;
+  max-width: min(1240px, 100%);
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+/* Empty state: subtle hint text when no messages (matching mockup: 6px top). */
+.chat-empty-state {
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  font-style: italic;
+  margin: 6px 0 12px;
+  padding: 0 16px;
+}
+
+.chat-empty-state:empty {
+  display: none;
+}
+
+/* Settings panel: two columns on wide windows (user mockup, 2026-12-05) —
+   the form on the left, the server/storage/themes sections on the right;
+   below 780px a single stack, exactly as before.  The columns align on the
+   section heading row (the form's own heading sits inside it). */
+.settings-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px 32px;
+  align-items: start;
+}
+
+@media (min-width: 780px) {
+  .settings-grid {
+    /* Even columns: the theme section moved under the form, so the two
+       stacks balance (user, 2026-12-05: "uses space better"). */
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* Wide windows: the card takes more of the width — the columns stop being
+   cramped strips and the dead space under the short one disappears. */
+@media (min-width: 1000px) {
+  #settings-panel > .card-body {
+    width: min(960px, 94%);
+    max-height: 88vh;
+  }
+}
+
+.settings-col {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+/* The column's sections carry their own heading row; the first one must not
+   add a top margin that would break the baseline alignment with the form. */
+.settings-col > .store-block:first-child,
+.settings-col > section:first-child {
+  margin-top: 0;
+}
+
+/* Sections after the first in a column: the column gap already spaces them;
+   the heading's own top margin (id specificity, above) would double the
+   hole between sections. */
+#storage > h3,
+#themes > h3 {
+  margin-top: 0;
+}
+
+/* An empty status line takes no room (they sit between sections and in the
+   footer; while empty they were invisible gaps). */
+.form-status:empty {
+  display: none;
+}
+
+/* Footer bar: the version line and the save actions share one band. */
+.panel-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.panel-foot .foot-version {
+  margin-left: auto;
+}
+
+/* A section heading with a control beside it (the settings form's
+   "LLM server" + List models row): the heading keeps its rhythm, the
+   control sits on the same baseline at the right. */
+.sec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 24px 0 8px;
+}
+
+.sec-row h3 {
+  margin: 0;
+}
+
+/* ── Chat bubble: matching mockup (radii-xl 12px, radii-sm 6px for sharp corner, shadow-sm).
+   The 85% max-width is the soft cap (mockup), so bubbles hug their text
+   instead of stretching across the whole column (user screenshot, 2026-12-02);
+   the absolute cap keeps the measure readable now that the column is wider
+   (user, 2026-12-05: bubbles should take more of the sides, still look good). */
+.chat-bubble {
+  padding: 12px 16px;
+  word-break: break-word;
+  font-size: 14px;
+  line-height: 1.45;
+  max-width: min(85%, 800px);
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow var(--transition-fast);
+}
+
+/* User message: right-aligned, accent color background, sharp bottom-left
+   corner.  Wider than the 85% soft cap: the blue bubbles should claim more
+   of the row (user, 2026-12-03). */
+.chat-bubble.chat-user {
+  align-self: flex-end;
+  max-width: min(95%, 880px);
+  background: var(--accent);
+  color: #fff;
+  border-radius: 12px 12px 6px 12px;
+  animation: bubble-in var(--transition-slow) ease-out;
+}
+
+/* Assistant message: left-aligned, surface background, border, sharp bottom-left corner */
+.chat-bubble.chat-assistant {
+  align-self: flex-start;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px 12px 6px 12px;
+  animation: bubble-in var(--transition-slow) ease-out;
+}
+
+/* ── Busy report (pulse dot) ────────────────────────────────────────────────── */
+
+#report.busy::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  --pulse-scale: 4.5;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+/* Typing indicator (inline, below the result): subtle animated dots. */
+.typing-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.typing-indicator::after {
+  content: "";
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: typing-dots 1.4s ease-in-out infinite;
+}
+
+@keyframes typing-dots {
+  0%, 80%, 100% { opacity: 0.2; transform: scale(0.8); }
+  40% { opacity: 1; transform: scale(1.2); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #report.busy::after,
+  .typing-indicator::after,
+  .pending-indicator[data-state="processing"],
+  .pending-indicator[data-state="streaming"],
+  .pending-indicator[data-state="processing"]::before,
+  .pending-indicator[data-state="streaming"]::before,
+  .pending-indicator[data-probe="on"]::before,
+  .pending-indicator.probe-ping::before,
+  .bar .chip.loading::before {
+    animation: none;
+  }
+}
+
+/* ── Theme swatches (settings panel) ────────────────────────────────────────── */
+
+.theme-preview {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0 0 0;
+}
+
+.theme-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  transition: transform var(--transition-fast);
+  cursor: pointer;
+}
+
+.theme-swatch:hover {
+  transform: scale(1.2);
+}
+
+/* The three choices (the controls are drawn by app.js, user, 2026-12-03);
+   the selected one rings in the accent color. */
+.theme-swatch.theme-light {
+  background: #f5f5f3;
+}
+
+.theme-swatch.theme-dark {
+  background: #16161a;
+}
+
+.theme-swatch.theme-system {
+  background: linear-gradient(135deg, #f5f5f3 50%, #16161a 50%);
+}
+
+.theme-swatch.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.theme-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* ── History metadata badges (matching mockup) ──────────────────────────────── */
+
+.history-badge.source-youtube {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.history-badge.source-webpage {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.history-badge.source-text {
+  background: #d1fae5;
+  color: #047857;
+}
+
+.history-badge.source-file {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.history-badge.source-chat {
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
+/* Size of the run (XS/S/M/L/XL) — subtle outline badge next to the model. */
+.size-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-family: ui-monospace, "SF Mono", monospace;
+  letter-spacing: 0.02em;
+}
+
+.section-code {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--color-border, var(--border));
+  color: var(--color-muted, var(--muted));
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: ui-monospace, "SF Mono", monospace;
+  letter-spacing: 0.04em;
+}
+
+.model-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(128, 128, 128, 0.12);
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: ui-monospace, "SF Mono", monospace;
+  letter-spacing: 0.02em;
+}
+
+.lang-code {
+  display: inline-block;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+/* Desktop: the page is a fixed app frame — the body fills the viewport and
+   the main column scrolls inside it, so the sidebar stays a stable
+   full-height frame while the report scrolls (user, 2026-12-03).  A plain
+   position:sticky on the column does not work: it fills main's content box
+   entirely, leaving it no room to move.  Placed after the base #history-list
+   rules so the flex sizing wins in source order.  Mobile (<= 768px) keeps
+   the fixed overlay below. */
+@media (min-width: 769px) {
+  body {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .bar {
+    flex: 0 0 auto;
+  }
+
+  main {
+    flex: 1 1 0;
+    min-height: 0;
+    /* The base align-items:flex-start left #main-content unconstrained
+       (its height became its content's), so its overflow-y:auto never
+       scrolled and a long report clipped at the viewport: stretch gives it
+       the frame's height to scroll inside (user, 2026-12-03). */
+    align-items: stretch;
+    width: 100%;
+    /* Full-bleed (user, 2026-12-04): the two areas own everything below the
+       header — no margin to the header, to the window's bottom, between the
+       areas or to the window's sides (the column's border-right separates
+       them).  The report's inner text stays capped at --content-max. */
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    gap: 0;
+  }
+
+  .column {
+    align-self: stretch;
+    min-height: 0;
+    /* Full-bleed (user, 2026-12-04): the area runs from the header's bottom
+       border to the window's bottom, so it is a plain surface — the card
+       frame (radius + shadow) is gone and a 1px line separates it from the
+       other area.  Two-tone: --surface (gray) was rejected by the user;
+       --panel is a light neutral, with the report staying white
+       (user, 2026-12-04). */
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+  }
+
+  .column .sidebar-content {
+    flex: 1 1 0;
+    min-height: 0;
+    /* The scroll container (was #history-list, user, 2026-12-04): the list
+       scrolls under the sticky frosted band, so the inset lives on the
+       band and #history, not here. */
+    padding: 0;
+    overflow-y: auto;
+  }
+
+  /* The sticky frosted band: the buttons, "Stored reports", the search and
+     the filters stay pinned while the list scrolls under the glass — the
+     rows blur through it as they pass (user, 2026-12-04).  The same recipe
+     as the group header: a 65% tint of the panel + backdrop blur.  Its
+     height is published by app.js as --sidebar-top-h so the group header
+     sticks below it, not behind it. */
+  .sidebar-top {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 16px 16px 12px;
+    background: color-mix(in srgb, var(--panel) 65%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+
+  /* Liquid-glass on the band's buttons (iOS 27 style, user 2026-12-04,
+     12l): the material is a nearly-opaque glass — a row does not show
+     through, the earlier complaint was exactly that "hole in the glass" —
+     trimmed like the reference the user pointed to: a thin gray rim, a
+     faint specular line on top and a soft wide lift; the --_glass-*
+     tokens carry the per-theme values. */
+  .sidebar-top .btn:not(.primary):not(.danger) {
+    background-color: var(--_glass-mat);
+    background-image: linear-gradient(180deg, var(--_glass-hi), rgba(255, 255, 255, 0) 60%);
+    border-color: var(--_glass-edge);
+    box-shadow: var(--_glass-shadow);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+
+  .sidebar-top .btn:not(.primary):not(.danger):hover {
+    /* The rest is already at 88% — hover only brightens. */
+    background-color: color-mix(in srgb, var(--card) 94%, transparent);
+  }
+
+  /* The accent pill (New Report) keeps its fill and gains the same lift
+     shadow as the glass buttons (user, 2026-12-04: it should have the
+     same sombra) — the --btn-glow it carried is a zero-offset shadow,
+     invisible behind the opaque accent. */
+  .sidebar-top .btn.primary,
+  .sidebar-top .btn.primary:hover {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), var(--_btn-lift);
+  }
+
+  .sidebar-top .btn.danger {
+    background-color: color-mix(in srgb, var(--danger) 12%, var(--_glass-mat));
+    background-image: linear-gradient(180deg, var(--_glass-hi), rgba(255, 255, 255, 0) 60%);
+    border-color: var(--_glass-edge);
+    box-shadow: var(--_glass-shadow);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+
+  .sidebar-top .btn.danger:hover {
+    background-color: color-mix(in srgb, var(--danger) 18%, var(--_glass-mat));
+  }
+
+  /* New Chat (user, 2026-12-05: its glass "did not stick" — the material sat
+     on an almost-identical surface, white on white).  It keeps the family
+     recipe (mat, specular, rim, lift) but the material carries a faint accent
+     tint — the pressed toggle's recipe, lighter — so the hue separates it
+     from the band in both themes, and the rim mixes the accent into the edge
+     so the silhouette reads.  Hover/active step the tint up. */
+  .sidebar-top #new-chat {
+    background-color: color-mix(in srgb, var(--accent) 16%, var(--_glass-mat));
+    border-color: color-mix(in srgb, var(--accent) 35%, var(--_glass-edge));
+  }
+
+  .sidebar-top #new-chat:hover {
+    background-color: color-mix(in srgb, var(--accent) 22%, var(--_glass-mat));
+  }
+
+  .sidebar-top #new-chat:active {
+    background-color: color-mix(in srgb, var(--accent) 26%, var(--_glass-mat));
+  }
+
+  /* Pressed toggle: accent-tinted glass (the ID selector wins over the
+     standard glass rule — the accent border and icon stay). */
+  #history-filters #history-edit[aria-pressed="true"],
+  #history-filters #history-group[aria-pressed="true"] {
+    background-color: color-mix(in srgb, var(--accent) 14%, var(--_glass-mat));
+  }
+
+  /* The liquid lens (12l): where the engine accepts url() filters in
+     backdrop-filter (app.js probes and adds .has-liquid-lens to <html>),
+     the blur gains the refraction — the rows scrolling under the button
+     bend at its rim, the #liquid-lens displacement filter in index.html. */
+  .has-liquid-lens .sidebar-top .btn:not(.primary):not(.danger),
+  .has-liquid-lens .sidebar-top .btn.danger {
+    backdrop-filter: blur(8px) url(#liquid-lens);
+    -webkit-backdrop-filter: blur(8px) url(#liquid-lens);
+  }
+
+  #history {
+    display: block;
+    padding: 0 16px 16px;
+  }
+
+  #history-list {
+    max-height: none;
+    overflow: visible;
+  }
+
+  /* Below the sticky band, not behind it (see .sidebar-top above). */
+  #history-list li.group-head {
+    top: var(--sidebar-top-h, 0px);
+  }
+
+  #main-content {
+    overflow-y: auto;
+    background: var(--card);
+    /* The right area is a flex column (user, 2026-12-04): #report (or the
+       standalone chat) fills the frame, so the chat's composer stays pinned
+       to the bottom of the screen while the conversation scrolls above it.
+       #run (the form) keeps its content height and the area scrolls as
+       before when the form is active.  The margin-left transition animates
+       the 24px inset that follows the collapsed sidebar. */
+    display: flex;
+    flex-direction: column;
+    transition: margin-left 0.3s ease;
+  }
+
+  #report {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  #report-title-bar,
+  #report-tab-bar,
+  #report-hint,
+  #result {
+    flex-shrink: 0;
+  }
+
+  #report-panels {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+  }
+
+  /* Each visible tab panel fills the remaining height and scrolls inside;
+     the chat panel hides its own overflow (the bubbles scroll). */
+  .report-tab-panel {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  #chat-panel {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    /* The composer row reaches the bottom of the screen: the panel's
+       16px bottom padding would leave a strip below it. */
+    padding: 0 16px 0;
+  }
+
+  /* A stored report's chat arrives as a .chat-bubbles block before the
+     shared #chat UI (renderReportTabs wraps it): natural height — no grow,
+     so it keeps its size when there is free space — and it shrinks +
+     scrolls before the composer row is affected (user, 2026-12-04). */
+  #chat-panel > .chat-bubbles {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  /* The shared UI fills the rest, so the composer row (already
+     flex-shrink: 0 with its own background) stays pinned to the bottom of
+     the screen and the conversation flows up from it.  Both homes of the
+     chat: the report's Chat tab (#chat-panel) and the standalone chat in
+     #main-content (user, 2026-12-04). */
+  #chat-panel .chat-section,
+  #main-content > .chat-section {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* The live bubbles take the section's remaining height and scroll
+     (flex-grow 1 keeps the row at the bottom of the screen; the base
+     .chat-bubbles rule already has overflow-y: auto). */
+  .chat-section > #chat-messages {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  /* The script hides the empty messages container (draw in app.js): in
+     the pinned layout it must stay in the flow as an invisible spacer, or
+     the composer row floats to the top of the panel.  The hint keeps
+     sitting right above the row, as in the mobile look. */
+  .chat-section > #chat-messages[hidden] {
+    display: flex !important;
+    visibility: hidden;
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  #chat-hint {
+    flex-shrink: 0;
+  }
+
+  /* The run form and the report stop being floating cards (user,
+     2026-12-04): the right area is the plain surface, the report's inner
+     structure (toolbar, tabs, panels) carries the layout.  Mobile keeps
+     the cards (the page scrolls there, the mockup's floating look). */
+  #run, #report {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+/* ── Mobile / phone (< 768px) ──────────────────────────────────────────────── */
+
+@media (max-width: 768px) {
+  /* Header */
+  .bar {
+    padding: 8px 16px;
+  }
+
+  /* Main layout: sidebar collapses, shown via toggle button */
+  main {
+    padding: 16px 12px;
+    gap: 0;
+  }
+
+  /* Sidebar hidden by default on mobile, expanded via toggle */
+  .column {
+    flex: 0 0 0;
+    max-width: 0;
+    position: fixed;
+    top: 56px;
+    left: 0;
+    bottom: 0;
+    z-index: 60;
+    border-right: 1px solid var(--border);
+    background: var(--bg);
+    box-shadow: none;
+    transition: flex 0.3s ease, max-width 0.3s ease;
+  }
+
+  .column .sidebar-content {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .column.expanded {
+    flex: 0 0 var(--sidebar-w);
+    max-width: var(--sidebar-w);
+  }
+
+  .column.expanded .sidebar-content {
+    padding: 12px;
+  }
+
+  /* Mobile sidebar toggle (visible on all sizes now). */
+
+  /* Cards on mobile (flat) */
+  .card {
+    padding: 0;
+  }
+
+  #run,
+  #report,
+  #history {
+    flex: 1 1 100%;
+    max-width: none;
+    min-width: 0;
+  }
+
+  /* Content max width reduced on mobile */
+  :root {
+    --content-max: min(100%, 720px);
+  }
+
+  #result .video-header {
+    flex-direction: column;
+  }
+
+  #result .video-header img {
+    width: 100%;
+    max-width: none;
+    border-radius: 0;
+  }
+
+  #result .question {
+    margin-left: 0;
+    width: 100%;
+    border-radius: 0;
+    border: none;
+  }
+
+  /* Panels */
+  .panel-head,
+  #servers,
+  #settings,
+  #storage {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  /* Mobile bottom tab bar (matching mockup: surface bg, border-top) */
+  .report-tab-bar {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    gap: 0;
+    padding: 0 8px;
+    padding-bottom: env(safe-area-inset-bottom, 0);
+    z-index: 40;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+
+  .report-tab-bar .report-tab-btn {
+    flex: 1;
+    padding: 10px 6px 14px;
+    font-size: 11px;
+    border-radius: 0;
+    border-bottom: 2px solid transparent;
+    justify-content: center;
+  }
+
+  .report-tab-bar .report-tab-btn.active {
+    border-bottom-color: var(--accent);
+  }
+
+  .report-tab-bar .report-tab-btn .unread-dot {
+    top: 2px;
+    right: 50%;
+    transform: translateX(16px);
+  }
+
+  /* Push report up to avoid bottom tabs */
+  #report {
+    padding-bottom: 60px;
+  }
+
+  /* History on mobile (no longer full-width next to report) */
+  #history {
+    max-width: none;
+  }
+
+  /* Drop zone scales better on mobile */
+  .drop-zone {
+    min-height: 100px;
+    padding: 16px;
+  }
+
+  /* Chat messages container scrolls better on mobile */
+  .chat-bubbles {
+    max-height: 300px;
+  }
+
+  /* Configuration grid stacks on very narrow screens */
+  @media (max-width: 480px) {
+    .config-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .bar .chip {
+      display: none;
+    }
+  }
+}

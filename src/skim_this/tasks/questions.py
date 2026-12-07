@@ -1,0 +1,84 @@
+"""Open-ended question-answering prompt.
+
+Builds a prompt that asks the model to answer a question about the video
+content in the requested language, short and direct.  Also provides
+the multi-turn context builder for follow-up conversations (task 08).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class QAPair:
+    """One question–answer pair for multi-turn follow-ups.
+
+    Used by :func:`api.follow_up` to carry conversation history.
+    """
+
+    question: str
+    answer: str
+
+
+def build_context(
+    language: str,
+    title: str,
+    description: str,
+    transcript_text: str | None,
+) -> tuple[str, str]:
+    """Build the stable base context for multi-turn follow-ups.
+
+    Returns ``(system_text, user_text)`` where *system_text* is the
+    language-specific system prompt and *user_text* describes the
+    source (kind, title, optional URL for YouTube).  The user text
+    is deterministic: same inputs → same bytes, independent of the
+    question.
+
+    The transcript text is not included (the budget system handles
+    transcript fitting separately).  When there is no transcript,
+    only title and description are included.
+    """
+    system_text = (
+        f"Answer questions about the content in "
+        f"{language}. Be concise and direct (1-3 sentences, or a "
+        "short list if the question asks for a list). If the "
+        "content does not contain the answer, state that "
+        "clearly instead of guessing. No meta-commentary, no "
+        "greetings."
+    )
+    user_text = f"Video title: {title}\n"
+    if description:
+        user_text += f"Description: {description}\n"
+    # Source kind is implicit (YouTube by default) — future tasks
+    # may add explicit source_kind to the user text.
+    return system_text, user_text
+
+
+def build_prompt(
+    language: str,
+    title: str,
+    description: str,
+    transcript: str,
+    question: str,
+) -> str:
+    """Build a question prompt for the LLM.
+
+    The question goes **after** the transcript.  The model is asked
+    to answer in the requested language, short and direct (1–3
+    sentences, or a short list if the question asks for a list).
+    If the source does not contain the answer, say so instead of
+    inventing.  No meta-commentary.
+    """
+    return (
+        f"Answer the following question about the video in "
+        f"{language}. Be concise and direct (1-3 sentences, or a "
+        "short list if the question asks for a list). If the "
+        "video content does not contain the answer, state that "
+        "clearly instead of guessing. No meta-commentary, no "
+        "greetings.\n\n"
+        f"Video title: {title}\n"
+        f"Description: {description}\n"
+        f"Transcript:\n{transcript}\n\n"
+        f"Question: {question}"
+    )

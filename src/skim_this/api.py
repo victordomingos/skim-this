@@ -1,0 +1,603 @@
+"""skim_this.api — the public API to import from.
+
+The CLI imports only from here (plus ``skim_this.render``).  Other
+scripts and GUI code use the same facade: no Typer, no CLI, no MLX
+engine are loaded when you import it.
+"""
+
+from __future__ import annotations
+
+# ── sources ────────────────────────────────────────────────────────────────────
+
+from skim_this.youtube import (
+    InvalidUrlError,
+    NoTranscriptError,
+    TranscriptBlockedError,
+    VideoNotFoundError,
+    VideoUnavailableError,
+    YoutubeError,
+    fetch_metadata,
+    fetch_transcript,
+    parse_video_id,
+)
+
+# ── data ───────────────────────────────────────────────────────────────────────
+
+from skim_this.models import (
+    Chapter,
+    ChapterSummary,
+    Report,
+    Transcript,
+    TranscriptLine,
+    Content,
+)
+
+from skim_this.tasks.questions import (
+    QAPair,
+)
+
+# ── providers ──────────────────────────────────────────────────────────────────
+
+from skim_this.llm.providers import (
+    available_providers,
+    get_provider,
+)
+from skim_this.llm.providers.base import (
+    Capabilities,
+    Provider,
+)
+
+# ── sessions ───────────────────────────────────────────────────────────────────
+
+from skim_this.llm import (
+    make_llm,
+    _follow_up_with_usage,
+)
+from skim_this.llm.base import (
+    Cancelled,
+    Llm,
+    LlmConfig,
+    LlmError,
+    LlmUsage,
+    NotSupportedError,
+)
+from skim_this.llm.lazy import LazyLlm
+
+# ── model choice ───────────────────────────────────────────────────────────────
+
+from skim_this.llm.selection import (
+    NoModelError,
+    candidate_models,
+    resolve_model,
+    score_model,
+    select_text_model,
+)
+
+# ── fitting the context ────────────────────────────────────────────────────────
+
+from skim_this.llm.budget import (
+    fit_transcript,
+    transcript_budget,
+)
+
+# ── orchestration ──────────────────────────────────────────────────────────────
+
+from skim_this.pipeline import (
+    run,
+)
+
+# ── cache ──────────────────────────────────────────────────────────────────────
+
+from skim_this.cache import (
+    YOUTUBE_FILE,
+    YoutubeCache,
+    cached_fetchers,
+)
+from skim_this.config import (
+    cache_dir as resolve_cache_dir,
+    data_dir as resolve_data_dir,
+)
+
+# ── report history ────────────────────────────────────────────────────────────
+
+from skim_this.history import (
+    ReportHistory,
+    HistoryEntry,
+    HISTORY_FILE,
+    history_key,
+    report_to_data,
+    report_from_data,
+)
+
+# ── finding a running server (34b) ────────────────────────────────────────────
+
+from skim_this.llm.discover import (
+    DISCOVERY_PROVIDERS,
+    Found,
+    NoServerFound,
+    discover,
+    server_max_chars,
+)
+from skim_this.config import provider_chosen
+
+# ── settings (entry points only) ───────────────────────────────────────────────
+
+from skim_this.config import (
+    LlmSettings,
+    DEFAULT_API_KEY,
+    DEFAULT_PROVIDER,
+    resolve as resolve_settings,
+)
+
+# ── reference ──────────────────────────────────────────────────────────────────
+
+from skim_this.tasks.languages import (
+    LANGUAGES,
+    resolve_language_name,
+)
+from skim_this.tasks.sizes import (
+    DEFAULT_SIZE,
+    SIZES,
+)
+
+# ── about ──────────────────────────────────────────────────────────────────────
+
+from skim_this.about import (
+    EnvironmentInfo,
+    environment_info,
+    format_environment,
+)
+from skim_this.sections import (
+    CHOICES,
+    SectionsError,
+    parse_sections,
+)
+
+#: Public alias for ``CHOICES``, for the CLI and callers.
+SECTION_CHOICES: str = CHOICES
+
+# ── request wiring (32a) ──────────────────────────────────────────────────────
+
+from skim_this.service import (
+    SummaryRequest,
+    open_history,
+    stored_report,
+    remember,
+    youtube_fetchers,
+    start_llm,
+    resolved_model,
+)
+
+# ── source adapters (tasks 03–05, exposed in task 06) ────────────────────────
+
+from skim_this.sources import (
+    SourceError,
+    FileError,
+    FileNotAllowedError,
+    FileReadError,
+    TextEmptyError,
+    WebpageError,
+    WebpageFetchError,
+    WebpageNoTextError,
+    FileSource,
+    WebpageSource,
+    YoutubeSource,
+    TextSource,
+)
+
+__all__: tuple[str, ...] = (
+    # sources
+    "parse_video_id",
+    "fetch_metadata",
+    "fetch_transcript",
+    "YoutubeError",
+    "InvalidUrlError",
+    "VideoNotFoundError",
+    "VideoUnavailableError",
+    "NoTranscriptError",
+    "TranscriptBlockedError",
+    # data
+    "Chapter",
+    "ChapterSummary",
+    "Content",
+    "Transcript",
+    "TranscriptLine",
+    "Report",
+    "QAPair",
+    # providers
+    "Provider",
+    "Capabilities",
+    "get_provider",
+    "available_providers",
+    # sessions
+    "Llm",
+    "LlmConfig",
+    "LlmUsage",
+    "LlmError",
+    "NotSupportedError",
+    "Cancelled",
+    "make_llm",
+    "LazyLlm",
+    # model choice
+    "NoModelError",
+    "resolve_model",
+    "candidate_models",
+    "score_model",
+    "select_text_model",
+    # fitting the context
+    "transcript_budget",
+    "fit_transcript",
+    # orchestration
+    "run",
+    "summarize",
+    "summarize_text",
+    "summarize_file",
+    "summarize_webpage",
+    "follow_up",
+    # source adapters (task 06)
+    "SourceError",
+    "FileError",
+    "FileNotAllowedError",
+    "FileReadError",
+    "TextEmptyError",
+    "WebpageError",
+    "WebpageFetchError",
+    "WebpageNoTextError",
+    "FileSource",
+    "WebpageSource",
+    "YoutubeSource",
+    "TextSource",
+    # cache
+    "YoutubeCache",
+    "cached_fetchers",
+    "YOUTUBE_FILE",
+    "resolve_cache_dir",
+    "resolve_data_dir",
+    # report history
+    "ReportHistory",
+    "HistoryEntry",
+    "HISTORY_FILE",
+    "history_key",
+    "report_to_data",
+    "report_from_data",
+    # settings (entry points only)
+    "LlmSettings",
+    "resolve_settings",
+    # reference
+    "LANGUAGES",
+    "resolve_language_name",
+    "SIZES",
+    "DEFAULT_SIZE",
+    # about
+    "EnvironmentInfo",
+    "environment_info",
+    "format_environment",
+    # sections
+    "parse_sections",
+    "SectionsError",
+    "SECTION_CHOICES",
+    # request wiring shared by the CLI and the GUI (32a)
+    "SummaryRequest",
+    "open_history",
+    "stored_report",
+    "remember",
+    "youtube_fetchers",
+    "start_llm",
+    "resolved_model",
+    # finding a running server when none was chosen (34b)
+    "discover",
+    "server_max_chars",
+    "Found",
+    "NoServerFound",
+    "DISCOVERY_PROVIDERS",
+    "provider_chosen",
+)
+
+
+def _run_source(
+    source: object,
+    *,
+    llm: object | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    api_base: str | None = None,
+    api_key: str | None = None,
+    timeout: int = 120,
+    think: bool = False,
+    max_tokens: int | None = None,
+    **options: object,
+) -> Report:
+    """Run a full summarization given a source adapter.
+
+    *source* is any of the four source classes
+    (:class:`~skim_this.sources.YoutubeSource`,
+    :class:`~skim_this.sources.TextSource`,
+    :class:`~skim_this.sources.WebpageSource`,
+    :class:`~skim_this.sources.FileSource`).  The function extracts
+    ``(Content, Transcript | None)`` from it, injects fetchers into
+    :func:`~skim_this.pipeline.run`, builds the LLM (when
+    *llm* is ``None``), and stores the result in history.
+
+    This is the private shared path used by
+    :func:`summarize`, :func:`summarize_text`, :func:`summarize_file`,
+    and :func:`summarize_webpage`.
+    """
+    if llm is not None and (provider is not None or model is not None
+                             or api_base is not None or api_key is not None):
+        raise ValueError(
+            "Cannot pass both 'llm' and any of provider, model, "
+            "api_base, api_key"
+        )
+
+    # For YouTube: we do NOT call source.fetch() here; run() will use
+    # the injected fetchers (tests provide them via **options).  For
+    # non-YouTube we call source.fetch() and inject the result so run()
+    # doesn't attempt a YouTube fetch on a non-YouTube URL.
+    has_transcript_method = (
+        hasattr(source, "transcript")
+        and callable(getattr(source, "transcript", None))
+    )
+
+    source_url = source.url  # type: ignore[attr-defined]
+    source_kind = "youtube"
+
+    if not has_transcript_method:
+        # Non-YouTube: fetch() returns (Content, Transcript).
+        content, transcript = source.fetch()  # type: ignore[return-value]
+        # Inject fetchers so run() uses the source's data.
+        options.setdefault("fetch_metadata", lambda _url: content)  # type: ignore[assignment]
+        options.setdefault("fetch_transcript", lambda c, lang=None: transcript)  # type: ignore[assignment]
+        source_kind = content.source_kind
+
+    # Build the request for history keying.
+    if llm is None:
+        extra: dict[str, object] = {}
+        if think:
+            extra["think"] = True
+        if max_tokens is not None:
+            extra["max_tokens"] = max_tokens
+        llm = make_llm(
+            provider if provider is not None else DEFAULT_PROVIDER,
+            model,
+            api_base,
+            api_key if api_key is not None else DEFAULT_API_KEY,
+            timeout=timeout,
+            **extra,
+        )
+
+    request = SummaryRequest(
+        url=source_url,
+        settings=LlmSettings(
+            provider=provider if provider is not None else DEFAULT_PROVIDER,
+            model=model,
+            api_base=api_base,
+            api_key=api_key if api_key is not None else DEFAULT_API_KEY,
+            max_tokens=max_tokens,
+        ),
+        source_kind=source_kind,
+        lang=options.get("lang"),  # type: ignore[arg-type]
+        output_language=options.get("output_language", "English"),  # type: ignore[arg-type]
+        sections=options.get("sections", ("summary", "keypoints")),  # type: ignore[arg-type]
+        size=options.get("size", "l"),  # type: ignore[arg-type]
+        max_chars=options.get("max_chars"),  # type: ignore[arg-type]
+        questions=options.get("questions", ()),  # type: ignore[arg-type]
+        analysis_dimensions=options.get("analysis_dimensions"),  # type: ignore[arg-type]
+        think=think,
+        refresh=options.get("refresh", False),  # type: ignore[arg-type]
+    )
+
+    # Determine data_dir and cache_dir for this run.
+    data_dir = resolve_data_dir()
+    cache_dir = resolve_cache_dir()
+
+    # Check history cache first (works for all source kinds).
+    history = open_history(data_dir)
+    cached = stored_report(history, request)
+    if cached is not None:
+        entry, report = cached
+        return report
+
+    # No cache hit: run the pipeline.  For YouTube the injected
+    # fetchers come from the test (tests pass fetch_metadata and
+    # fetch_transcript via **options); only when no test-provided
+    # fetchers exist do we apply the YouTube cache.
+    if source_kind == "youtube":
+        # Test may have injected its own fetchers; only apply cache
+        # when none were provided.
+        if "fetch_metadata" not in options or "fetch_transcript" not in options:  # type: ignore[operator]
+            fetchers = youtube_fetchers(cache_dir, refresh=options.get("refresh", False))  # type: ignore[assignment]
+            options["fetch_metadata"] = fetchers[0]  # type: ignore[arg-type]
+            options["fetch_transcript"] = fetchers[1]  # type: ignore[arg-type]
+
+    result, _ = run(
+        source_url,
+        llm=llm,
+        **options,
+    )
+
+    # Remember in history (all source kinds).
+    model_name = resolved_model(llm, model)
+    remember(history, request, result, model=model_name)
+
+    return result
+
+def summarize(
+    url: str,
+    *,
+    llm: object | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    api_base: str | None = None,
+    api_key: str | None = None,
+    timeout: int = 120,
+    think: bool = False,
+    max_tokens: int | None = None,
+    **options: object,
+) -> Report:
+    """Convenience function to summarize a YouTube video.
+
+    With no arguments beyond *url* the session defaults to LM Studio
+    (the local default).  Pass ``llm`` to supply your own session, or
+    pass explicit provider/model/base/key to build one from scratch.
+    *think* and *max_tokens* (when set) go to ``make_llm``; they are
+    ignored when *llm* is given.
+
+    Raises ``ValueError`` when *llm* is given together with
+    *provider*, *model*, *api_base*, or *api_key*.
+    """
+    return _run_source(
+        YoutubeSource(url),
+        llm=llm,
+        provider=provider,
+        model=model,
+        api_base=api_base,
+        api_key=api_key,
+        timeout=timeout,
+        think=think,
+        max_tokens=max_tokens,
+        **options,
+    )
+
+
+def summarize_text(
+    text: str,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+    file_name: str | None = None,
+    **options: object,
+) -> Report:
+    """Summarize raw text content.
+
+    *text* is the body; optional *title*, *description*, and
+    *file_name* follow the same rules as :class:`~skim_this.sources.TextSource`.
+    When *file_name* is set, the source kind is ``"file"`` and the title
+    falls back to the file's stem; without it, kind stays ``"text"``.
+
+    Returns a :class:`~skim_this.models.Report`.
+    """
+    return _run_source(
+        TextSource(text, title=title, description=description, file_name=file_name),
+        **options,
+    )
+
+
+def summarize_file(
+    path: str,
+    **options: object,
+) -> Report:
+    """Summarize a local text file.
+
+    Accepted extensions: ``.txt``, ``.md``, ``.markdown``, ``.html``,
+    ``.htm``.  UTF-8 decoded (fallback to latin-1).  Title derived from
+    the file content (first ``#`` heading for ``.md``, ``<title>`` tag
+    for ``.html``).
+
+    Returns a :class:`~skim_this.models.Report`.
+    """
+    return _run_source(
+        FileSource(path),
+        **options,
+    )
+
+
+def summarize_webpage(
+    url: str,
+    **options: object,
+) -> Report:
+    """Summarize a web page/article.
+
+    Fetches the page, extracts visible text (stripping script/style/nav/
+    header/footer/aside), and returns a :class:`~skim_this.models.Report`
+    with ``source_kind="webpage"``.
+
+    Raises :class:`~skim_this.sources.WebpageFetchError` on network
+    failure, :class:`~skim_this.sources.WebpageNoTextError` when the
+    extracted text is too short.
+    """
+    return _run_source(
+        WebpageSource(url),
+        **options,
+    )
+
+
+# ── Follow-up (multi-turn) ───────────────────────────────────────────────────
+
+
+def follow_up(
+    report: Report,
+    question: str,
+    *,
+    previous: Sequence[tuple[str, str]] = (),
+    **options: object,
+) -> tuple[str, LlmUsage]:
+    """Answer a follow-up question about a stored report.
+
+    *previous* is a sequence of ``(question, answer)`` pairs from
+    earlier turns.  Returns ``(answer_string, LlmUsage)``.
+
+    Uses ``complete_chat_with_usage`` when the LLM supports it,
+    otherwise falls back to a flat two-string prompt.  Conversation
+    history is evicted from the front when it exceeds the model
+    context (:func:`fit_conversation`).
+    """
+    # Build the LLM (or use one passed via options).
+    llm = options.get("llm")  # type: ignore[assignment]
+    provider = options.get("provider")  # type: ignore[arg-type]
+    model = options.get("model")  # type: ignore[arg-type]
+    api_base = options.get("api_base")  # type: ignore[arg-type]
+    api_key = options.get("api_key")  # type: ignore[arg-type]
+    think = options.get("think", False)  # type: ignore[arg-type]
+    max_tokens = options.get("max_tokens")  # type: ignore[arg-type]
+    timeout = options.get("timeout", 120)  # type: ignore[arg-type]
+
+    if llm is None:
+        extra: dict[str, object] = {}
+        if think:
+            extra["think"] = True
+        if max_tokens is not None:
+            extra["max_tokens"] = max_tokens
+        llm = make_llm(
+            provider if provider is not None else DEFAULT_PROVIDER,
+            model,
+            api_base,
+            api_key if api_key is not None else DEFAULT_API_KEY,
+            timeout=timeout,
+            **extra,
+        )
+
+    # Build the context.
+    transcript_text = report.transcript.text if report.transcript else None
+
+    # Get the LLM context length for budgeting.
+    cl = getattr(llm, "context_length", None)
+    context_length = cl() if callable(cl) else None
+    reserve_answer = getattr(llm, "_config", None)
+    if context_length is None:
+        context_length = 4096 * 4  # fallback estimate (DEFAULT_MAX_TOKENS * 4)
+    if reserve_answer is None:
+        reserve_answer = 4096
+    else:
+        reserve_answer = getattr(reserve_answer, "max_tokens", 4096)
+
+    # Fit the conversation.
+    from skim_this.llm.budget import fit_conversation
+    context_chars = (context_length - 3000) * 4 if context_length else None  # rough estimate
+    pairs_to_send, notice = fit_conversation(
+        context_chars or 100000, list(previous), context_length or 4096, reserve_answer,
+    )
+    if notice:
+        options.get("on_notice", lambda _: None)(notice)  # type: ignore[arg-type]
+
+    return _follow_up_with_usage(
+        llm,
+        report.content,
+        transcript_text,
+        options.get("output_language", "English"),  # type: ignore[arg-type]
+        question,
+        previous=pairs_to_send,
+        on_notice=options.get("on_notice", lambda _: None),  # type: ignore[arg-type]
+        on_token=options.get("on_llm_token"),  # type: ignore[arg-type]
+        on_prompt=options.get("on_prompt", lambda *a, **kw: None),  # type: ignore[arg-type]
+        cancel=options.get("cancel"),  # type: ignore[arg-type]
+    )

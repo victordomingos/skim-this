@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="skim-token" content="__SKIM_TOKEN__">
+    <title>skim this</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/view.js" defer></script>
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <!-- 12l: the band's buttons' liquid lens — a displacement filter that
+         bends the rows scrolling under the glass at the button's rim (the
+         refraction of the iOS-27 look).  app.js adds .has-liquid-lens to
+         <html> only where backdrop-filter accepts url() filters; the blur
+         itself applies to everyone.  The gradient maps come from
+         /static/lens-x.svg and /static/lens-y.svg. -->
+    <svg class="liquid-lens-defs" aria-hidden="true">
+      <defs>
+        <filter id="liquid-lens" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+          <feImage result="xmap" preserveAspectRatio="none" href="/static/lens-x.svg"/>
+          <feImage result="ymap" preserveAspectRatio="none" href="/static/lens-y.svg"/>
+          <feBlend in="xmap" in2="ymap" mode="screen" result="lens"/>
+          <feDisplacementMap in="SourceGraphic" in2="lens" scale="12" xChannelSelector="R" yChannelSelector="G"/>
+        </filter>
+      </defs>
+    </svg>
+
+    <header class="bar">
+      <button id="sidebar-toggle" class="icon-btn" type="button" title="Toggle sidebar">&#x2630;</button>
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="6.5" r="1.7" fill="currentColor" stroke="none"/><path d="M8.5 6.5H19.5"/><circle cx="4" cy="12" r="1.7" fill="currentColor" stroke="none"/><path d="M8.5 12H16.5"/><path d="M4 14.1l1.3 2.1 2.1 1.3-2.1 1.3-1.3 2.1-1.3-2.1-2.1-1.3 2.1-1.3z" fill="currentColor" stroke="none"/><path d="M10.5 17.5H16.5"/></svg></span>
+      <h1>skim this</h1>
+      <div class="bar-right">
+        <span id="header-pending" class="pending-indicator" data-state="ready" role="status" aria-live="polite"><span class="pending-label">Ready</span><button class="pending-cancel-btn" type="button" title="Cancel request" aria-label="Stop" disabled>&#x23F9;</button></span>
+        <span class="chip" id="server" role="status" aria-live="polite"></span>
+        <button id="settings-open" class="icon-btn" type="button" title="Settings">&#x2699;</button>
+      </div>
+    </header>
+
+    <main>
+      <!-- Left column: sidebar (expanded by default, shows history + new button) -->
+      <div id="left-column" class="column">
+        <!-- Sidebar content: shown when expanded (320px) -->
+        <div class="sidebar-content">
+          <!-- Sticky frosted band (desktop): the buttons, the "Stored
+               reports" heading, the search and the filters stay pinned
+               while the list scrolls under the glass (user, 2026-12-04). -->
+          <div class="sidebar-top">
+            <div class="sidebar-card">
+              <button id="new-run" class="btn primary btn-compact" type="button" title="Start a new summary">New Report</button>
+              <button id="new-chat" class="btn btn-compact" type="button" title="Start a new chat">New Chat</button>
+            </div>
+            <div class="card-head">
+              <h2>Stored reports</h2>
+            </div>
+            <input id="history-search" class="history-search" type="search" placeholder="Search title, channel, model…" autocomplete="off" spellcheck="false">
+            <div id="history-filters" class="history-toolbar">
+              <select id="filter-source" class="btn small" title="Filter by source">
+                <option value="">All sources</option>
+                <option value="youtube">YouTube</option>
+                <option value="webpage">Webpage</option>
+                <option value="text">Text</option>
+                <option value="file">File</option>
+                <option value="chat">Chat</option>
+              </select>
+              <select id="filter-model" class="btn small" title="Filter by model">
+                <option value="">All models</option>
+              </select>
+              <button id="clear-filters" class="btn small" type="button" title="Clear the search and both filters">Clear filters</button>
+              <button id="history-edit" class="btn small" type="button" title="Select rows (edit mode)" aria-pressed="false" hidden>✎</button>
+              <button id="history-group" class="btn small" type="button" title="Group the entries by their source" aria-pressed="false" hidden>⧉</button>
+            </div>
+            <div id="history-toolbar" class="history-toolbar" hidden>
+              <button id="select-all" class="btn small" type="button">Select all</button>
+              <button id="select-none" class="btn small" type="button">Select none</button>
+              <button id="delete-selected" class="btn danger" type="button" disabled>Delete</button>
+            </div>
+          </div>
+          <!-- Flat section, no card class (user, 2026-12-04): the column is
+               already the card on desktop — the .card class left a second
+               rounded shadow nested inside it. -->
+          <section id="history">
+            <ul id="history-list"></ul>
+            <p id="history-status" role="status" aria-live="polite"></p>
+          </section>
+        </div>
+      </div>
+
+      <!-- Main content: form (new run) + report (existing) -->
+      <div id="main-content">
+        <!-- Run form (with tab bar) -->
+        <form id="run" class="run-form card" hidden>
+        <!-- Tab bar (task 15) -->
+        <div id="tab-bar" class="tab-bar" role="tablist">
+          <button id="tab-text" class="tab-btn" type="button" role="tab" aria-selected="false">Text</button>
+          <button id="tab-file" class="tab-btn" type="button" role="tab" aria-selected="false">File</button>
+          <button id="tab-webpage" class="tab-btn" type="button" role="tab" aria-selected="false">Webpage</button>
+          <button id="tab-youtube" class="tab-btn active" type="button" role="tab" aria-selected="true">YouTube</button>
+        </div>
+        <!-- Tab panels (task 15 stubs; task 16 fills contents) -->
+        <div id="tab-panels"></div>
+        <!-- YouTube: the URL input (task 15) -->
+        <label id="url-label" for="url" class="tab-panel-content" data-tab="tab-youtube" hidden>Video</label>
+        <input id="url" name="url" type="url" placeholder="a YouTube URL"
+               autocomplete="off" spellcheck="false" autofocus class="tab-panel-content" data-tab="tab-youtube">
+        <!-- Text tab: textarea + title (task 16) -->
+        <label id="text-label" for="text-source" class="tab-panel-content" data-tab="tab-text" hidden>Text</label>
+        <textarea id="text-source" class="tab-panel-content" data-tab="tab-text"
+                  rows="5" placeholder="paste your text here"
+                  autocomplete="off" spellcheck="false"></textarea>
+        <input id="text-title" class="tab-panel-content" data-tab="tab-text"
+               type="text" placeholder="title (optional)"
+               autocomplete="off" spellcheck="false">
+        <!-- File tab: file input + status (task 16) -->
+        <label id="file-label" for="file-source" class="tab-panel-content" data-tab="tab-file" hidden>File</label>
+        <div id="drop-zone" class="drop-zone tab-panel-content" data-tab="tab-file" hidden>
+          <input id="file-source" class="file-input" type="file" accept=".txt,.md,.markdown,.html,.htm">
+          <p class="drop-hint">Drop a file here or click to select</p>
+        </div>
+        <p id="file-status" class="tab-panel-content" data-tab="tab-file"></p>
+        <!-- Webpage tab: URL + preview (task 16) -->
+        <label id="webpage-label" for="webpage-url" class="tab-panel-content" data-tab="tab-webpage" hidden>Webpage URL</label>
+        <input id="webpage-url" class="tab-panel-content" data-tab="tab-webpage"
+               type="url" placeholder="a webpage URL"
+               autocomplete="off" spellcheck="false">
+        <div id="webpage-preview-area" class="tab-panel-content" data-tab="tab-webpage" hidden>
+          <button id="webpage-preview" class="btn" type="button" disabled>Preview</button>
+          <div id="preview-info"></div>
+        </div>
+        <!-- Configuration section: settings for the run -->
+        <fieldset id="sections">
+          <legend>Sections</legend>
+        </fieldset>
+        <div class="config-grid">
+          <label class="config-item" for="lang">Language</label>
+          <select id="lang" name="lang"></select>
+          <label class="config-item" for="size">Length</label>
+          <select id="size" name="size"></select>
+        </div>
+        <label for="questions" class="questions-label">Questions</label>
+        <textarea id="questions" name="questions" rows="3"
+                  placeholder="one question per line, asked when summarizing"></textarea>
+
+        <label for="refresh-report" class="check">
+          <input id="refresh-report" name="refresh-report" type="checkbox">
+          Ignore the stored report
+        </label>
+        <div id="refresh-source-wrap">
+          <label for="refresh-source" class="check">
+            <input id="refresh-source" name="refresh-source" type="checkbox">
+            Refetch the source
+          </label>
+        </div>
+
+        <div class="duet actions">
+          <button id="start" class="btn primary" type="submit">Summarize</button>
+        </div>
+        <p id="run-status" class="form-status" role="status" aria-live="polite"></p>
+      </form>
+      <!-- Report (shown when a summary is active) -->
+        <section id="report" class="report card" hidden>
+        <p id="report-hint">Paste a link and press Summarize.</p>
+        <!-- Report title bar: the title and the rerun/export buttons share
+             one row (user, 2026-12-04: the two separate rows left too much
+             whitespace at the top of the right panel). -->
+        <div id="report-title-bar" class="report-title-bar" hidden>
+          <h2 id="report-title" class="report-title"></h2>
+          <button id="report-rerun" class="btn small" type="button" title="Rerun with same settings">&#x21bb;<span class="btn-caption">Rerun</span></button>
+          <button id="report-copy-md" class="btn small" type="button" title="Copy as Markdown">&#x2398;<span class="btn-caption">Copy</span></button>
+        </div>
+        <!-- Report tab bar -->
+        <div id="report-tab-bar" class="report-tab-bar" role="tablist" hidden>
+          <button id="report-tab-summary" class="report-tab-btn active" type="button" role="tab" aria-selected="true" data-section="summary">Summary<span class="unread-dot"></span></button>
+          <button id="report-tab-chapters" class="report-tab-btn" type="button" role="tab" aria-selected="false" data-section="chapters">Chapters<span class="unread-dot"></span></button>
+          <button id="report-tab-analysis" class="report-tab-btn" type="button" role="tab" aria-selected="false" data-section="analysis">Analysis<span class="unread-dot"></span></button>
+          <button id="report-tab-chat" class="report-tab-btn" type="button" role="tab" aria-selected="false" data-section="chat">Chat<span class="unread-dot"></span></button>
+        </div>
+        <div id="result"></div>
+        <div id="report-panels">
+          <div id="summary-panel" class="report-tab-panel"></div>
+          <div id="chapters-panel" class="report-tab-panel" hidden></div>
+          <div id="analysis-panel" class="report-tab-panel" hidden></div>
+          <!-- The shared chat UI (messages + input row) lives inside the chat
+               tab: renderReportTabs re-attaches it after clearing the panel
+               (app.js); "New Chat" moves it back to the main column. -->
+          <div id="chat-panel" class="report-tab-panel">
+            <section id="chat" class="chat-section" hidden>
+              <div id="chat-messages" class="chat-bubbles" role="log" aria-label="Chat messages" aria-live="polite"></div>
+              <p id="chat-hint" class="chat-empty-state">Ask a question to start the conversation.</p>
+              <div id="chat-input-row">
+                <textarea id="chat-input" rows="1" placeholder="Ask a follow-up question…" aria-label="Type a message"></textarea>
+                <div id="chat-buttons">
+                  <button id="chat-stop" class="btn stop-btn icon-btn" type="button" disabled title="Stop">&#x23F9;</button>
+                  <button id="chat-send" class="btn primary" type="button" disabled title="Send">&#x25B6;</button>
+                  <button id="chat-restart" class="btn" type="button" disabled title="Clear chat">&#x267B;</button>
+                  <button id="chat-save" class="btn" type="button" disabled title="Save to history">&#x1F4BE;</button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </section>
+      </div>
+    </main>
+
+    <div id="settings-backdrop" hidden aria-hidden="true"></div>
+
+    <aside id="settings-panel" class="panel" hidden aria-labelledby="settings-title">
+      <div class="card-body">
+        <header class="panel-head">
+          <h2 id="settings-title">Settings</h2>
+          <button id="settings-close" class="btn" type="button">Close</button>
+        </header>
+
+        <div class="settings-grid">
+          <div class="settings-col settings-col-main">
+            <form id="settings">
+              <div class="sec-row">
+                <h3>LLM server</h3>
+                <button id="refresh-models" class="btn small" type="button">List models</button>
+              </div>
+
+              <label for="provider">Provider</label>
+              <select id="provider" name="provider"></select>
+              <p id="key-note" hidden></p>
+
+              <label for="api-base">Server address</label>
+              <input id="api-base" name="api-base" type="url" placeholder="default"
+                     autocomplete="off" spellcheck="false">
+
+              <label for="model">Model</label>
+              <select id="model" name="model"></select>
+
+              <label for="max-tokens">Reply limit (tokens)</label>
+              <input id="max-tokens" name="max-tokens" type="number" min="1"
+                     placeholder="auto" inputmode="numeric">
+
+              <label for="think" class="check">
+                <input id="think" name="think" type="checkbox">
+                Let the model reason (slower)
+              </label>
+            </form>
+
+            <!-- Theme sits under the form: the two columns balance (user,
+                 2026-12-05: "uses space better" — the right column was the
+                 tall one with dead space under the left). -->
+            <section id="themes">
+              <h3>Theme</h3>
+              <div id="theme-label" class="theme-label"></div>
+              <div id="theme-preview" class="theme-preview"></div>
+            </section>
+          </div>
+
+          <div class="settings-col">
+            <section id="servers">
+              <h3>Running servers</h3>
+              <button id="servers-refresh" class="btn small" type="button">Look again</button>
+              <ul id="servers-list"></ul>
+              <p id="servers-status" class="form-status" role="status" aria-live="polite"></p>
+            </section>
+
+            <section id="storage">
+              <h3>Storage</h3>
+
+              <div class="store-block">
+                <p class="store-name">YouTube cache</p>
+                <p class="store-desc">Videos and transcripts this computer fetched.</p>
+                <p class="store-count" id="storage-cache">…</p>
+                <button id="clear-cache" class="btn" type="button">Clear cache</button>
+              </div>
+
+              <div class="store-block danger">
+                <p class="store-name">Report history</p>
+                <p class="store-desc">The summaries this computer stored.</p>
+                <p class="store-count" id="storage-history">…</p>
+                <button id="clear-history" class="btn danger" type="button">Clear history</button>
+              </div>
+
+              <div id="storage-confirm" class="store-confirm" hidden>
+                <p id="storage-confirm-text"></p>
+                <div class="duet actions">
+                  <button id="storage-confirm-no" class="btn" type="button">Cancel</button>
+                  <button id="storage-confirm-yes" class="btn danger" type="button">Clear</button>
+                </div>
+              </div>
+
+              <p id="storage-status" class="form-status" role="status" aria-live="polite"></p>
+            </section>
+
+          </div>
+        </div>
+
+        <!-- The page footer moved here (user, 2026-12-04): the version and
+             server line lives at the bottom of the settings card; the save
+             actions share the band (mockup, 2026-12-05). -->
+        <footer class="panel-foot">
+          <button id="save" class="btn primary" type="submit" form="settings">Save</button>
+          <button id="test-connection" class="btn" type="button">Test connection</button>
+          <p id="settings-status" class="form-status" role="status" aria-live="polite"></p>
+          <span class="foot-version"></span>
+        </footer>
+        </div>
+      </aside>
+
+  </body>
+</html>
