@@ -9,7 +9,9 @@ how long transcripts are handled, how to use it as a Python library, the archite
 - [Requirements](#requirements)
 - [Install](#install)
 - [Quick start](#quick-start)
+- [Sources](#sources)
 - [Flags](#flags)
+- [Sources](#sources)
 - [Environment variables](#environment-variables)
 - [Providers and default URLs](#providers-and-default-urls)
 - [Using it as a library](#using-it-as-a-library)
@@ -46,13 +48,18 @@ skim -s sc 'URL'                                     # summary + each chapter (o
 skim -f markdown -o notes.md 'URL'                   # save a Markdown report
 skim --no-llm -f json 'URL'                          # metadata + transcript as JSON (pipeable)
 skim -b http://192.168.1.50:1234/v1 -m 70b 'URL'     # any OpenAI-compatible server
-skim -l pt-pt -t 'URL'                               # European Portuguese, with timing footer
+skim -l pt-pt -tm 'URL'                                # European Portuguese, with timing footer
+skim 'https://example.com/article'                       # any other http(s) URL: the webpage, summarized
+skim --input-file notes.md                                 # a local text file
+skim -t - < pasted-text.txt                                    # text from stdin
+skim -c 'URL'                                                 # after the run, keep asking in a chat REPL
+skim history                                                       # the reports this computer stored
 skim -lm                                             # list models on the server (no URL needed)
 ```
 
 Quote URLs in zsh: `?` and `&` are glob/shell characters.
 
-Accepted URLs: `youtube.com/watch?v=`, `/shorts/`, `/embed/`, `/live/`, `/v/`, `youtu.be/`, `m.`/`music.` subdomains, `youtube-nocookie.com`, with or without `https://`, or a bare 11-character video ID. Anything else exits with code 2 before contacting the LLM server.
+Accepted YouTube URLs: `youtube.com/watch?v=`, `/shorts/`, `/embed/`, `/live/`, `/v/`, `youtu.be/`, `m.`/`music.` subdomains, `youtube-nocookie.com`, with or without `https://`, or a bare 11-character video ID. Any other http(s) URL is taken as a webpage and summarized from its text, and a local file path as a text file — see [Sources](#sources).
 
 ## Flags
 
@@ -64,14 +71,14 @@ Accepted URLs: `youtube.com/watch?v=`, `/shorts/`, `/embed/`, `/live/`, `/v/`, `
 | `--api-key` | `-k` | `no-key` | API key |
 | `--sections` | `-s` | `summary,keypoints` | What to generate, comma-separated: `summary`, `keypoints`, `chapters`, `questions` (with `-q`), `analysis` (the same as `-a`); or their letters run together: `s`, `k`, `c`, `q`, `a` (`-s sc` = summary + chapters). Only the requested sections are sent to the LLM. An invalid value exits with `2` and says why (`sksaq (the letter "s" is repeated)`, `sx ("x" is not a section letter)`), followed by the sections and their letters. |
 | `--lang` | `-l` | English | Output language as an ISO 639 code (e.g. `pt`, `pt-pt`, `pt-br`, `zh-cn`); expanded to a full name for the LLM and also used to choose the transcript language |
-| `--size` | `-T` | `l` | Verbosity: `xs` `s` `m` `l` `xl` |
+| `--size` |  | `l` | Verbosity: `xs` `s` `m` `l` `xl` |
 | `--format` | `-f` | `terminal` | Output format: `terminal` `markdown` `json` |
 | `--save` | `-o` | — | Write the output to a file (plain text for `terminal`) |
 | `--include-transcript` | `-it` | off | Include the transcript text in the output |
 | `--no-llm` | `-nl` | off | Metadata + transcript only, no LLM calls; `-q` and `-a` are ignored, with a note on stderr |
 | `--refresh` | — | off | Fetch the video info and the transcript from YouTube again and ask the LLM again; update the cache and the report history |
 | `--no-cache` | — | off | Do not read or write the YouTube cache or the report history (cannot be used with `--refresh`) |
-| `--timing` | `-t` | off | Elapsed times + model / token / reasoning stats |
+| `--timing` | `-tm` | off | Elapsed times + model / token / reasoning stats |
 | `--timeout` | — | `120` | HTTP timeout in seconds (also the budget for waiting on a model load); every request streams, so it counts between pieces of the reply |
 | `--think` | — | off | Let the model reason before answering (slower; the reply limit becomes 16384). Without it, reasoning is turned off for the models that allow it (see "Reasoning and the reply limit") |
 | `--max-tokens` | — | `4096` (`16384` with `--think`) | Reply limit per request, in tokens; also `LLM_MAX_TOKENS`. Below 1 → exit 2 |
@@ -80,6 +87,13 @@ Accepted URLs: `youtube.com/watch?v=`, `/shorts/`, `/embed/`, `/live/`, `/v/`, `
 | `--debug-full` | — | off | Like `--debug` with complete prompts; implies `--debug` |
 | `--question` | `-q` | — | Ask a custom question about the video (repeatable, up to 10); answered in the output language |
 | `--analyze` | `-a` | — | Analyze the sentiment, tone and rhythm (a flag, no value; adds the `analysis` section); one extra LLM call, after the other sections |
+| `--video` | `-vd` | — | Explicit YouTube video ID or URL (overrides the positional) |
+| `--webpage` | `-wp` | — | Explicit webpage URL (overrides the positional); see [Sources](#sources) |
+| `--input-file` | `-if` | — | Local text file (overrides the positional); see [Sources](#sources) |
+| `--text` | `-t` | — | Pasted text; `-` reads it from stdin (overrides the positional) |
+| `--chat` | `-c` | off | After a successful run, enter a chat REPL over the same source (Ctrl-C stops the current answer, Ctrl-D leaves) |
+| `--from-history` | — | — | Enter a chat REPL over a stored report, by its key (see `skim history`) |
+| `--cancel` | — | — | Cancel the run going on in the web page |
 | `--list-models` | `-lm` | — | List models on the server and show which one would be auto-selected (no URL needed) |
 | `--list-languages` | `-ll` | — | List the supported `--lang` codes (no URL needed) |
 | `--match-model` | `-mm` | — | Show which models match a partial name and which one wins (no URL needed) |
@@ -90,7 +104,22 @@ Accepted URLs: `youtube.com/watch?v=`, `/shorts/`, `/embed/`, `/live/`, `/v/`, `
 
 In `json` and `markdown` formats, stdout carries only the data; status messages go to stderr.
 
-**Not implemented:** `--input` / `-i` (local files). See the [roadmap](roadmap.md).
+A run takes exactly one source; the CLI works out which one you mean from what you give it, and the flags above override it. See [Sources](#sources).
+
+## Sources
+
+| Source | How to ask for it | What the run fetches |
+|---|---|---|
+| YouTube | a YouTube URL or a bare 11-character video ID as the positional, or `--video` / `-vd` | metadata, the YouTube chapters and the transcript (requested language → English → any) |
+| Webpage | any other http(s) URL as the positional, or `--webpage` / `-wp` | the page's text and metadata (`og:image` / `twitter:image` as the thumbnail); a page with too little text is an error |
+| File | a local path as the positional, or `--input-file` / `-if` | the file's contents; only text-like extensions are accepted (`.txt`, `.md`, `.rst`, `.csv`, `.json`, `.html`, source files, …). The title comes from the first `#` heading (`.md`), the `<title>` tag (`.html`) or the file name |
+| Text | `--text` / `-t`; `-` reads stdin | the text you paste or pipe in |
+
+The web page has a tab per source (Text, File, Webpage, YouTube), and the
+history tells them apart with a badge (YouTube, Webpage, Text, File, Chat).
+A source other than YouTube has no YouTube chapters and no duration; with
+`-s c`, the sections are the ones the LLM detects from the text (as for a
+video without chapters).
 
 ## Environment variables
 
@@ -352,8 +381,10 @@ so the same request shows the stored report without loading the model.
   about its own options.
 - **YouTube blocking**: if YouTube rate-limits the transcript request from your IP, the CLI says so and exits 1 instead of silently summarizing only the title and description.
 - **T-shirt sizes**: `--size xs|s|m|l|xl` controls sentence / point counts.
+- **Sources**: YouTube, webpage, local text file or pasted text — one per run, worked out from what you give it and overridable with flags (see [Sources](#sources)).
+- **Chat**: `skim -c` opens a REPL over the source it just summarized; `--from-history <key>` reopens a stored report (`skim history` lists them). The web page's chat tab does the same, and saves the conversation to the history.
 
-### Timing footer (with `-t` / `--timing`)
+### Timing footer (with `-tm` / `--timing`)
 
 ```
   timings: fetch 1.88s, summary 18.44s, keypoints 20.45s (total 40.78s)
@@ -378,7 +409,7 @@ them.
   <streaming key points>
 ```
 
-Durations display as `Dur. 34m10`, dates as `YYYY-MM-DD`. Without `-t`, no footer is printed.
+Durations display as `Dur. 34m10`, dates as `YYYY-MM-DD`. Without `-tm`, no footer is printed.
 
 ## Web interface
 
@@ -388,24 +419,19 @@ the built-in `ThreadingHTTPServer` starts with a one-line warning on stderr, and
 `--server starlette` without the extra exits with code 2. Default port is 8765;
 `--no-browser` skips opening the browser. It listens on `127.0.0.1` only.
 
-**What the page does:** three columns: the run form (paste a YouTube URL, pick the
-output sections, language and size — and, if you want, questions, one per line —
-then Summarize), the report (the result appears as it is written; Stop cancels it),
-and the stored reports (newest first; Reload refreshes the list). A request already
-in the history is shown from there, without the LLM; "Ask again (ignore the
-history)" asks the model again. Only one summary runs at a time: Summarize while one
-is running shows the running one, and reloading the page during a run shows it again
-from the start. When no provider, base URL or model is chosen (all three empty), the
-page finds a running server like `skim 'URL'` does (see [Finding a
-server](#finding-a-server)): the provider list then shows `automatic`; the server
-used is shown as a notice; no server gives the same message as an error. When the
-analysis is asked for, the page also draws the speaking pace along the video (words
-per minute from the transcript, no model), with dashed lines at the chapters; a bar
-opens the video at that moment.
+**What the page does:** the run form (a tab per source — pasted text, a file you drop in, a webpage URL, a YouTube address — plus the sections, language, size, questions and two checkboxes: ignore the stored report, refetch the source), the report (the result appears as it is written, in tabs: Summary, Chapters, Analysis, Chat; the title bar offers Rerun and Copy as Markdown; Stop cancels it), and the stored reports on the left (newest first; a search box filters by title, channel and model, and two dropdowns filter by source and by model; rows of the same source can be grouped under one header, and an edit mode renames or deletes them). A request already in the history is shown from there, without the LLM; "Ignore the stored report" asks the model again. Only one summary runs at a time: Summarize while one is running shows the running one, and reloading the page during a run shows it again from the start. When no provider, base URL or model is chosen (all three empty), the page finds a running server like `skim 'URL'` does (see [Finding a server](#finding-a-server)): the provider list then shows `automatic`; the server used is shown as a notice; no server gives the same message as an error. When the analysis is asked for, the page also draws the speaking pace along the video (words per minute from the transcript, no model), with dashed lines at the chapters; a bar opens the video at that moment.
+
+![The run form: a tab per source (Text, File, Webpage, YouTube), the sections, language, size and questions, and the stored reports on the left](screenshots/web-ui-new-report-form.png)
+
+![A finished report: the title bar with Rerun and Copy, the tabs, the video's metadata and links, and the summary](screenshots/web-ui-summary.png)
+
+![The chapters tab: each chapter with its start time and a short summary](screenshots/web-ui-chapters.png)
+
+![The analysis tab: sentiment, tone, rhythm and the speaking-pace chart along the video](screenshots/web-ui-analysis.png)
 
 **Options:** `--port <n>`, `--server {starlette,stdlib}`, `--no-browser`. On the
-page: the Settings button opens a side panel with the settings (provider, API base
-URL, model listed from the server, max tokens, think) stored in `web-settings.json`
+page: the Settings button opens a panel with the settings (provider, API base
+URL, model listed from the server, max tokens, think, theme) stored in `web-settings.json`
 in the data folder; the CLI does not read these settings. The page remembers each
 provider's address and model, so switching providers does not mean typing them
 again. The panel lists the LM Studio, MTPLX and Ollama servers running on this
@@ -415,6 +441,8 @@ not the provider's default keeps its address. The panel also has a Storage block
 the YouTube cache (the videos and transcripts this computer fetched)
 and the report history, each with a count and a Clear button; clearing asks for a
 confirmation first and is refused while a summary runs.
+
+![The Settings panel: the LLM server, the theme, the running servers and the storage](screenshots/web-ui-settings.png)
 
 The page never stores the API key (it comes from `LLM_API_KEY` when
 `skim-this-serve` starts); the panel says when the chosen provider needs one that
@@ -491,6 +519,8 @@ Everything else is deferred or documented in [docs/roadmap.md](roadmap.md) as pl
 - A report history (SQLite in the system data folder): the same request shows the stored report without the LLM;
   `SKIM_DATA_DIR`; `--cache-info`, `--cache-clear`
 - An importable library, `skim_this.api`, with progress events and cancelling
+- Four sources per run: YouTube, webpage, local text file, pasted text (worked out from what you give it, overridable with flags)
+- Chat: a REPL in the terminal (`-c`, `--from-history`, `skim history`) and a chat tab in the web page, with the conversations saved to the history
 - One-line error messages and exit codes 0 / 1 / 2
 - A local web page (`skim-this-serve`): URL, sections, language, size, custom questions, "Ask again"; result streams as written; settings (provider, API base, model, max tokens, think) stored in `web-settings.json`; security (loopback-only Host, token check, CSP header); shared history with the CLI (same SQLite, same keys).
 
@@ -498,7 +528,7 @@ Everything else is deferred or documented in [docs/roadmap.md](roadmap.md) as pl
 
 | Feature | Status | Reason |
 |---|---|---|
-| **Local file processing** (`--input`, audio/video/PDF/docx/xlsx) | Deferred indefinitely | Requires `whisper` + multiple parsers (~2–5 GB models). Out of scope for a YouTube tool. |
-| **Web page processing** (articles, blogs, RSS) | Deferred | Would need `httpx` + `bs4` + `lxml` + `feedparser`. Low priority without local file support. |
+| **Media and office files** (audio/video/PDF/docx/xlsx) | Deferred indefinitely | Requires `whisper` + multiple parsers (~2–5 GB models). Plain text files are done (`--input-file`, the File tab). |
+| **Web page processing** (RSS feeds, whole sites) | Deferred | Single pages are done (`--webpage`, or any non-YouTube URL); feeds would need `feedparser`. |
 | **YouTube Audio Descriptions** (AD transcript) | **Blocked** (investigated) | ADs are audio-only tracks. `yt-dlp` has no AD support. Would require a full ASR pipeline (~2–5 GB). See [roadmap.md §6b](roadmap.md#6b-youtube-audio-descriptions-ad--transcript-via-asr). |
 | **Desktop GUI (native window)** | Not built | The web page (`skim-this-serve`) is the GUI for now; `skim_this.api` has what a native app would need (progress events, a background model load, `cancel`). |

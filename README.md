@@ -402,7 +402,7 @@ Options: `--port` (default 8765), `--server {starlette,stdlib}`,
 `--no-browser`. For details, see the
 [Web interface](docs/docs_EN.md#web-interface) section in the full
 documentation. When no provider, base URL or model is chosen, the page finds a
-running server the same way the command line does (see [Finding a server](#finding-a-server)).
+running server the same way the command line does (see [Finding a server](docs/docs_EN.md#finding-a-server)).
 
 ![The run form, with a tab per source: Text, File, Webpage and YouTube](docs/screenshots/web-ui-new-report-form.png)
 
