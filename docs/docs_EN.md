@@ -321,8 +321,6 @@ so the same request shows the stored report without loading the model.
 | `src/skim_this/llm/lazy.py` | `LazyLlm`: a session built on a background thread, so the model loads while the video is fetched. |
 | `src/skim_this/llm/mlx_local.py` | The in-process MLX session (Apple Silicon); hides the `<think>` block. |
 | `src/skim_this/llm/openai_http.py` | `OpenAiCompatibleLlm`: httpx client with SSE streaming and a non-streaming fallback (protocol only). |
-| `docs/roadmap.md` | Future roadmap and decisions. |
-| `docs/apple-foundation-models.md` | Feasibility study for Core AI / MLX models on Apple Silicon. |
 
 ### Key features
 
@@ -494,7 +492,7 @@ folder for every test, so no test reads or writes your real cache or history. It
 ## What we have, don't have, and plan to build
 
 This is a single-purpose tool: **summarize YouTube videos via a local or remote LLM**.
-Everything else is deferred or documented in [docs/roadmap.md](roadmap.md) as planned work.
+Everything else is deferred; the tables below list what is planned and what is not.
 
 ### ✅ Implemented
 
@@ -530,5 +528,5 @@ Everything else is deferred or documented in [docs/roadmap.md](roadmap.md) as pl
 |---|---|---|
 | **Media and office files** (audio/video/PDF/docx/xlsx) | Deferred indefinitely | Requires `whisper` + multiple parsers (~2–5 GB models). Plain text files are done (`--input-file`, the File tab). |
 | **Web page processing** (RSS feeds, whole sites) | Deferred | Single pages are done (`--webpage`, or any non-YouTube URL); feeds would need `feedparser`. |
-| **YouTube Audio Descriptions** (AD transcript) | **Blocked** (investigated) | ADs are audio-only tracks. `yt-dlp` has no AD support. Would require a full ASR pipeline (~2–5 GB). See [roadmap.md §6b](roadmap.md#6b-youtube-audio-descriptions-ad--transcript-via-asr). |
+| **YouTube Audio Descriptions** (AD transcript) | **Blocked** (investigated) | ADs are audio-only tracks. `yt-dlp` has no AD support. Would require a full ASR pipeline (~2–5 GB). |
 | **Desktop GUI (native window)** | Not built | The web page (`skim-this-serve`) is the GUI for now; `skim_this.api` has what a native app would need (progress events, a background model load, `cancel`). |

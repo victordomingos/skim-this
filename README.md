@@ -211,9 +211,6 @@ local LLM server.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-Planned work, like support for other kinds of input, is described in the
-[roadmap](docs/roadmap.md).
-
 ## Getting help
 
 To check the list of available options and their usage, you just need to use
