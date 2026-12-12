@@ -7,6 +7,7 @@ the multi-turn context builder for follow-up conversations (task 08).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 
@@ -62,6 +63,7 @@ def build_prompt(
     transcript: str,
     question: str,
     facts: list[str] | None = None,
+    previous: Sequence[tuple[str, str]] = (),
 ) -> str:
     """Build a question prompt for the LLM.
 
@@ -75,12 +77,22 @@ def build_prompt(
     transcript does not carry (e.g. the overall speaking pace); they go
     between the transcript and the question so an answer about them starts
     from the app's number.
+
+    *previous* (2026-12-12) are earlier ``(question, answer)`` turns,
+    most recent last, rendered between the facts and the question so a
+    follow-up keeps the conversation's context (the report chat sends the
+    pairs that fit the model context — :func:`skim_this.llm.budget.fit_chat_history`).
     """
     facts_text = ""
     if facts:
         facts_text = ("Context facts:\n"
                       + "\n".join(f"- {f}" for f in facts)
                       + "\n\n")
+    history_text = ""
+    if previous:
+        parts = [f"Question {i}: {q}\nAnswer {i}: {a}"
+                 for i, (q, a) in enumerate(previous, start=1)]
+        history_text = "Previous conversation:\n" + "\n\n".join(parts) + "\n\n"
     return (
         f"Answer the following question about the video in "
         f"{language}. Be concise and direct (1-3 sentences, or a "
@@ -92,5 +104,6 @@ def build_prompt(
         f"Description: {description}\n"
         f"Transcript:\n{transcript}\n\n"
         f"{facts_text}"
+        f"{history_text}"
         f"Question: {question}"
     )

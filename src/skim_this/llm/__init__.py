@@ -515,6 +515,7 @@ def _answer_with_usage(
     question_num: int = 1,
     cancel: threading.Event | None = None,
     facts: list[str] | None = None,
+    previous: Sequence[tuple[str, str]] = (),
 ) -> tuple[str, LlmUsage]:
     """Answer a single question via the LLM (with usage tracking).
 
@@ -525,6 +526,11 @@ def _answer_with_usage(
 
     *facts* (2026-12-11) are computed figures for the prompt (e.g. the
     overall speaking pace the report's chart shows).
+
+    *previous* (2026-12-12) are earlier ``(question, answer)`` turns,
+    most recent last, rendered into the prompt so a follow-up keeps the
+    conversation's context.  The caller bounds them to the model context
+    (:func:`skim_this.llm.budget.fit_chat_history`).
 
     Returns ``(answer_string, LlmUsage)``.
     """
@@ -539,6 +545,7 @@ def _answer_with_usage(
         transcript=transcript,
         question=question,
         facts=facts,
+        previous=previous,
     )
 
     # Report the prompt to the caller.

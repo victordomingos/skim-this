@@ -562,6 +562,8 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
     from skim_this.history import _generate_chat_title
     from skim_this.llm.budget import fit_transcript
     from skim_this.llm.__init__ import _answer_with_usage
+    from skim_this.llm.budget import (chat_context_chars, fit_chat_history,
+                                      fit_chat_messages)
     from skim_this.tasks import system_prompt
 
     saved = load(settings_path(data_dir))
@@ -578,20 +580,6 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
             if detected_lang
             else output_lang
         )
-
-        # Build a system prompt for free-form chat.  Without an explicit
-        # language instruction the small models drift between the question's
-        # language and others (user saw Japanese answers on a Portuguese
-        # chat, 2026-12-07) — so the instruction always goes in, as the
-        # system message the chat template honours.
-        chat_messages: list[dict[str, str]] = [
-            {"role": "system", "content": system_prompt(chat_lang)},
-        ]
-        for msg in spec.conversation:
-            role = msg.get("role", "user")
-            text = msg.get("text", "")
-            if text:
-                chat_messages.append({"role": role, "content": text})
 
         llm = start_llm(settings, think=False, make=make_llm, cancel=cancel)
 
@@ -611,7 +599,8 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
         # Save at send time (2026-12-12, user request): the user's message
         # lands in history immediately — an interrupted answer still leaves
         # the conversation there.  The post-answer save refreshes the same
-        # row under the session key.
+        # row under the session key.  This happens before any model wait:
+        # a slow or failed build never delays the save.
         if spec.chat_session:
             fresh = history_store.entry(spec.chat_session) is None
             history_store.save_chat(
@@ -623,6 +612,33 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
             )
 
         try:
+            # Bound what goes to the model (2026-12-12): the stored
+            # conversation keeps every message, the request keeps the most
+            # recent ones that fit the context — oldest dropped first.
+            # With the context unknown, a bounded recent tail (no notice).
+            # ``context_length`` blocks until the session builds, so this
+            # lives inside the try: a build failure ends as an error event.
+            reserve = getattr(getattr(llm, "_config", None), "max_tokens", 4096)
+            if not isinstance(reserve, int) or reserve <= 0:
+                reserve = 4096
+            ctx_chars = chat_context_chars(llm, reserve)
+            msgs = [(m.get("role", "user"), m.get("text", ""))
+                    for m in spec.conversation if m.get("text")]
+            kept, notice = fit_chat_messages(ctx_chars, msgs)
+            if notice:
+                emit(events.notice(notice))
+
+            # Build a system prompt for free-form chat.  Without an explicit
+            # language instruction the small models drift between the question's
+            # language and others (user saw Japanese answers on a Portuguese
+            # chat, 2026-12-07) — so the instruction always goes in, as the
+            # system message the chat template honours.
+            chat_messages: list[dict[str, str]] = [
+                {"role": "system", "content": system_prompt(chat_lang)},
+            ]
+            for role, text in kept:
+                chat_messages.append({"role": role, "content": text})
+
             # Free-form chat: the multi-turn message list goes through
             # complete_chat (the Llm protocol's chat surface); tokens
             # stream to the page as they arrive.
@@ -762,9 +778,30 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
                 " words per minute overall — the figure the report's "
                 "pace chart shows."
             )
+        # 2026-12-12 (user report: the chat ignored the previous question):
+        # earlier turns go into the prompt — the most recent pairs that fit
+        # the model context, oldest dropped first.  The stored conversation
+        # keeps everything; only what is sent is bounded.
+        reserve = getattr(getattr(llm, "_config", None), "max_tokens", 4096)
+        if not isinstance(reserve, int) or reserve <= 0:
+            reserve = 4096
+        ctx_chars = chat_context_chars(llm, reserve)
+        history_pairs = [
+            (str(p.get("question", "")), str(p.get("answer", "")))
+            for p in (report.conversation_history or [])
+            if isinstance(p, dict) and (p.get("question") or p.get("answer"))
+        ]
+        t_chars = len(transcript_text)
+        if ctx_chars is not None:
+            t_chars = min(t_chars, ctx_chars)
+        pairs_to_send, notice = fit_chat_history(ctx_chars, t_chars, history_pairs)
+        if notice:
+            emit(events.notice(notice))
         q_text, _ = _answer_with_usage(
             llm, content, transcript_text, chat_lang, spec.question,
             on_token=lambda t: emit(events.chat_token(t)),
+            budget=ctx_chars,
+            previous=pairs_to_send,
             facts=facts,
             cancel=cancel,
         )

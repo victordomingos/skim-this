@@ -3285,7 +3285,7 @@ function sendChat(question, chapterIndex) {
         const chatSource = new EventSource("/api/events/" + chatJobId);
         const chatStream = chatSource;
         let chatDoneReceived = false;  // track if chat completed successfully
-        for (const type of ["chat_token", "chat_done", "error"]) {
+        for (const type of ["chat_token", "chat_done", "error", "notice"]) {
           chatStream.addEventListener(type, (event) => {
             if (chatStream !== chatSource) return;
             if (typeof event.data !== "string") return;
@@ -3304,6 +3304,13 @@ function sendChat(question, chapterIndex) {
             if (e.type === "chat_token") {
               chatStreaming = true;
               updateHeaderPending();
+            }
+            if (e.type === "notice" && chatHint) {
+              // Truncation notices show in the hint line (2026-12-12):
+              // the #result copy of a notice is hidden in the terminal
+              // report view where the chat lives.  The hint clears on the
+              // next question.
+              chatHint.textContent = e.text;
             }
           });
         }
