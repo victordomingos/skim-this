@@ -594,13 +594,41 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
                 chat_messages.append({"role": role, "content": text})
 
         llm = start_llm(settings, think=False, make=make_llm, cancel=cancel)
+
+        # A stopped run aborts the stream at the next token: the wrapper
+        # raises Cancelled, the client closes the LLM connection and the
+        # job ends as "cancelled" (2026-12-12: the chat's stop button did
+        # nothing — the answer kept streaming and the still-running job
+        # blocked the next question with a 409).
+        if cancel.is_set():
+            raise Cancelled()
+
+        def _stream_token(token: str) -> None:
+            if cancel.is_set():
+                raise Cancelled()
+            emit(events.chat_token(token))
+
+        # Save at send time (2026-12-12, user request): the user's message
+        # lands in history immediately — an interrupted answer still leaves
+        # the conversation there.  The post-answer save refreshes the same
+        # row under the session key.
+        if spec.chat_session:
+            fresh = history_store.entry(spec.chat_session) is None
+            history_store.save_chat(
+                spec.conversation,
+                _generate_chat_title(spec.conversation, env=env) if fresh else "",
+                model=resolved_model(llm, None),
+                provider=settings.provider,
+                key=spec.chat_session,
+            )
+
         try:
             # Free-form chat: the multi-turn message list goes through
             # complete_chat (the Llm protocol's chat surface); tokens
             # stream to the page as they arrive.
             answer = llm.complete_chat(
                 chat_messages,
-                on_token=lambda t: emit(events.chat_token(t)),
+                on_token=_stream_token,
             )
             emit(events.chat_done(spec.question, answer))
 
@@ -608,7 +636,27 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
             user_msgs = [m for m in spec.conversation if m.get("role") == "user"]
             is_first = len(user_msgs) == 1
 
-            if is_first:
+            # The page holds a stable session key for every question of a
+            # free-form session (2026-12-12: the conversation saves at every
+            # change, so the entry updates in place — one row per session,
+            # not one per question).  Without a session key the legacy path
+            # saves the first question only, under the content-hash key.
+            session_key = spec.chat_session or None
+
+            if session_key:
+                fresh = history_store.entry(session_key) is None
+                title = (_generate_chat_title(spec.conversation, env=env)
+                         if fresh else "")
+                key = history_store.save_chat(
+                    spec.conversation + [{"role": "assistant", "text": answer}],
+                    title,
+                    model=resolved_model(llm, None),
+                    provider=settings.provider,
+                    key=session_key,
+                )
+                if key:
+                    emit(events.chat_done(spec.question, answer, chat_key=key))
+            elif is_first:
                 # Generate title from the first question.
                 title = _generate_chat_title(
                     spec.conversation,
@@ -718,6 +766,7 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
             llm, content, transcript_text, chat_lang, spec.question,
             on_token=lambda t: emit(events.chat_token(t)),
             facts=facts,
+            cancel=cancel,
         )
         emit(events.chat_done(spec.question, q_text))
         # Task 11: persist conversation pairs in the stored report.
@@ -775,11 +824,14 @@ class ChatSpec:
 
     Free-form chat: when neither ``video_id`` nor ``report_key`` is
     provided, ``conversation`` is a list of ``{"role":"user"|"assistant",
-    "text":...}`` dicts.  The first user message triggers title
-    generation and persistence to history.
+    "text":...}`` dicts.  With a ``chat_session`` key the page holds
+    stable across the session's questions, the entry saves at every
+    question (2026-12-12: "saved at all times when anything changes");
+    without one, the legacy path saves the first question only.
     """
     video_id: str = ""
     report_key: str = ""  # task 11: report key for chat
+    chat_session: str = ""  # free-form: stable session key (chat:…)
     question: str = ""
     lang: str | None = None
     chapter_index: int | None = None  # 1-based index into chapters

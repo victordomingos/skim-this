@@ -100,12 +100,44 @@
     let plain = "";
     const flush = () => {
       if (plain) {
-        out.push({ text: plain, bold: false, italic: false, href: null });
+        out.push({ text: plain, bold: false, italic: false, strike: false, code: false, href: null });
         plain = "";
       }
     };
     while (i < s.length) {
       const c = s.charAt(i);
+      // 31 (prototype): inline code — the content is literal, no nesting.
+      if (c === "`") {
+        const close = s.indexOf("`", i + 1);
+        if (close !== -1 && close > i + 1) {
+          flush();
+          out.push({ text: s.slice(i + 1, close), bold: false, italic: false,
+                     strike: false, code: true, href: null });
+          i = close + 1;
+          continue;
+        }
+        plain += c;
+        i++;
+        continue;
+      }
+      // 31 (prototype): strikethrough ~~text~~.
+      if (c === "~" && s.charAt(i + 1) === "~") {
+        const close = s.indexOf("~~", i + 2);
+        if (close !== -1 && s.slice(i + 2, close).trim()) {
+          flush();
+          const inner = [];
+          parseInline(s.slice(i + 2, close), inner);
+          for (const seg of inner) {
+            out.push({ text: seg.text, bold: seg.bold, italic: seg.italic,
+                       strike: true, code: seg.code, href: seg.href });
+          }
+          i = close + 2;
+          continue;
+        }
+        plain += c;
+        i++;
+        continue;
+      }
       if (c === "*") {
         let n = 1;
         while (n < 3 && i + n < s.length && s.charAt(i + n) === "*") n++;
@@ -124,7 +156,8 @@
             const inner = [];
             parseInline(s.slice(i + n, close), inner);
             for (const seg of inner) {
-              out.push({ text: seg.text, bold: true || seg.bold, italic: n === 3 || seg.italic, href: seg.href });
+              out.push({ text: seg.text, bold: true || seg.bold, italic: n === 3 || seg.italic,
+                         strike: seg.strike, code: seg.code, href: seg.href });
             }
             i = close + n;
             continue;
@@ -150,7 +183,8 @@
             const inner = [];
             parseInline(s.slice(i + 1, close), inner);
             for (const seg of inner) {
-              out.push({ text: seg.text, bold: seg.bold, italic: true || seg.italic, href: seg.href });
+              out.push({ text: seg.text, bold: seg.bold, italic: true || seg.italic,
+                         strike: seg.strike, code: seg.code, href: seg.href });
             }
             i = close + 1;
             continue;
@@ -176,7 +210,8 @@
             const url = s.slice(urlStart, urlEnd).trim();
             if (label && isSafeHref(url)) {
               flush();
-              out.push({ text: label, bold: false, italic: false, href: url });
+              out.push({ text: label, bold: false, italic: false,
+                         strike: false, code: false, href: url });
               i = urlEnd + 1;
               continue;
             }
@@ -201,11 +236,142 @@
       const marker = line.match(/^(?:•|[-*])\s+/);
       if (marker) line = line.slice(marker[0].length);
       const segs = [];
-      if (marker) segs.push({ text: "• ", bold: false, italic: false, href: null });
+      if (marker) segs.push({ text: "• ", bold: false, italic: false, strike: false, code: false, href: null });
       parseInline(line, segs);
       lines.push(segs);
     }
     return lines;
+  }
+
+  // ── 31 (prototype, user 2026-12-12): block-level markdown ────────────────
+  //
+  // markdownLines knows lines; the user's test image showed what an LLM
+  // answer with real markdown needs: headings, fenced code, blockquote, hr,
+  // tables, task lists and nested lists.  markdownBlocks parses the text into
+  // blocks (plain data); app.js renders each one to elements — the LLM's
+  // text is still only ever node text, never markup.
+  //
+  // A list marker: indent (2 spaces = one level), bullet (-, *, •) or number
+  // (1., 1)), then an optional task box "[ ]"/"[x]".
+  function listMarker(line) {
+    const m = line.match(/^(\s*)(?:([-*•])|([0-9]+)[.)])\s+(.*)$/);
+    if (!m) return null;
+    let rest = m[4];
+    let task = null;
+    const t = rest.match(/^\[([ xX])\]\s+/);
+    if (t) {
+      task = t[1] === " " ? "unchecked" : "checked";
+      rest = rest.slice(t[0].length);
+    }
+    return { depth: Math.floor(m[1].replace(/\t/g, "  ").length / 2),
+             ordered: !!m[3], task: task, rest: rest };
+  }
+
+  // The "|---|---|" line under a table header.
+  function isTableSep(line) {
+    return /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+  }
+
+  // One table row → its cells as segment lists.
+  function splitRow(line) {
+    let s = line.trim();
+    if (s.startsWith("|")) s = s.slice(1);
+    if (s.endsWith("|")) s = s.slice(0, -1);
+    return s.split("|").map((cell) => {
+      const segs = [];
+      parseInline(cell.trim(), segs);
+      return segs;
+    });
+  }
+
+  function markdownBlocks(text) {
+    const raw = String(text).replace(/\s+$/, "").split("\n");
+    const blocks = [];
+    const para = [];
+    const flushPara = () => {
+      if (!para.length) return;
+      blocks.push({ kind: "paragraph",
+                    lines: para.map((l) => { const s = []; parseInline(l, s); return s; }) });
+      para.length = 0;
+    };
+    let i = 0;
+    while (i < raw.length) {
+      const line = raw[i].replace(/\s+$/, "");
+      if (line.trim() === "") { flushPara(); i++; continue; }
+      // Fenced code block (``` or ~~~, optional language after the opener).
+      const fence = line.match(/^\s*(```|~~~)(.*)$/);
+      if (fence) {
+        flushPara();
+        const lang = fence[2].trim();
+        const body = [];
+        i++;
+        while (i < raw.length && !/^\s*(```|~~~)\s*$/.test(raw[i])) { body.push(raw[i]); i++; }
+        i++;  // the closing fence
+        blocks.push({ kind: "code", lang: lang, lines: body });
+        continue;
+      }
+      // Headings: # … ######.
+      const h = line.match(/^(#{1,6})\s+(.*)$/);
+      if (h) {
+        flushPara();
+        const s = [];
+        parseInline(h[2], s);
+        blocks.push({ kind: "heading", level: h[1].length, segments: s });
+        i++;
+        continue;
+      }
+      // Horizontal rule: ---, *** or ___ on a line of their own.
+      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+        flushPara();
+        blocks.push({ kind: "hr" });
+        i++;
+        continue;
+      }
+      // Table: a row whose next line is the separator.
+      if (line.trim().startsWith("|") && i + 1 < raw.length && isTableSep(raw[i + 1])) {
+        flushPara();
+        const header = splitRow(line);
+        i += 2;
+        const rows = [];
+        while (i < raw.length && raw[i].trim().startsWith("|")) { rows.push(splitRow(raw[i])); i++; }
+        blocks.push({ kind: "table", header: header, rows: rows });
+        continue;
+      }
+      // Blockquote: consecutive "> …" lines.
+      if (/^\s*>/.test(line)) {
+        flushPara();
+        const qlines = [];
+        while (i < raw.length && /^\s*>/.test(raw[i])) {
+          const s = [];
+          parseInline(raw[i].replace(/^\s*>\s?/, ""), s);
+          qlines.push(s);
+          i++;
+        }
+        blocks.push({ kind: "quote", lines: qlines });
+        continue;
+      }
+      // List: consecutive marker lines (nested items keep their depth).
+      const mk = listMarker(line);
+      if (mk) {
+        flushPara();
+        const ordered = mk.ordered;
+        const items = [];
+        while (i < raw.length) {
+          const m2 = listMarker(raw[i].replace(/\s+$/, ""));
+          if (!m2 || m2.ordered !== ordered) break;
+          const s = [];
+          parseInline(m2.rest, s);
+          items.push({ depth: m2.depth, task: m2.task, ordered: m2.ordered, segments: s });
+          i++;
+        }
+        blocks.push({ kind: "list", ordered: ordered, items: items });
+        continue;
+      }
+      para.push(line);
+      i++;
+    }
+    flushPara();
+    return blocks;
   }
 
   // ── State (plain object; reduce never changes its input) ──
@@ -1391,6 +1557,7 @@
     formatLength,
     formatCount,
     markdownLines,
+    markdownBlocks,
     elaborateQuestion,
     paceFact,
     deviceQuestion,

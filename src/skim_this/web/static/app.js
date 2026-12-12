@@ -252,6 +252,13 @@ const reportCopyFeedback = document.getElementById("report-copy-feedback");
 // A stored chat is not a report: opening one hides the report chrome (title
 // bar, tabs) — the conversation is the only content (user, 2026-12-06).
 let viewingStoredChat = false;
+// The free-form chat's session key (2026-12-12: the conversation saves to
+// history at every change — sent or received — under one stable key per
+// session; New Chat starts a new one, a stored chat keeps its own).
+let chatSessionId = null;
+// A stop was requested: the stream closes on purpose — the error handler
+// must not read that as "Connection lost." (2026-12-12).
+let chatStopRequested = false;
 
 // The stored report/chat row currently displayed in the main column (user,
 // 2026-12-08): the row keeps a "frozen glass" highlight until the user opens
@@ -275,7 +282,6 @@ let state = SkimView.initial();
 let chatSection = null;
 let chatInput = null;
 let chatSend = null;
-let chatStop = null;
 let chatRestart = null;
 let chatHint = null;
 let chatMessages = null;  // the chat-bubbles container (for scroll management)
@@ -310,16 +316,15 @@ let chapterMap = new Map();  // chapter element → 1-based index (rebuilt per d
 chatSection = document.querySelector("#chat");
 chatInput = document.querySelector("#chat-input");
 chatSend = document.querySelector("#chat-send");
-chatStop = document.querySelector("#chat-stop");
 chatRestart = document.querySelector("#chat-restart");
-chatSave = document.querySelector("#chat-save");  // save chat to history
 chatHint = document.querySelector("#chat-hint");
 chatMessages = document.querySelector("#chat-messages");  // bubble container
 // Save reference to the chat section (now inside chat-panel) so we can re-add
 // it after renderReportTabs clears the panel content.
 let chatPanelChatSection = chatSection;
 
-// Enable the chat send button if there's no active chat job (button starts disabled in HTML).
+// Enable the merged chat button (send, or stop while a chat job runs) from
+// the job state (button starts disabled in HTML).
 if (chatSend) updateChatButtons();
 
 // Every event type the run sends (events.py); "error" is both the server's
@@ -998,30 +1003,145 @@ function startAtSentence(text) {
 // LLM (bold, italic, links).  SkimView.markdownLines parses the text into
 // lines of segments; this builds the elements from them.  The LLM's text only
 // ever becomes node text, so nothing it writes can become markup.
+// 31 (prototype, user 2026-12-12): block-level markdown — SkimView.markdownBlocks
+// parses headings, fenced code, blockquote, hr, tables, task lists and nested
+// lists; each block becomes elements (h1…h6, pre>code, blockquote, hr, table,
+// ul/ol with li — and checkbox inputs for task boxes).
+function appendMarkdownSegments(segments, parent) {
+  for (const seg of segments) {
+    let node = document.createTextNode(seg.text);
+    if (seg.href !== null) {
+      const a = document.createElement("a");
+      a.href = seg.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.appendChild(node);
+      node = a;
+    }
+    if (seg.code) {
+      const code = document.createElement("code");
+      code.appendChild(node);
+      node = code;
+    }
+    if (seg.strike) {
+      const s = document.createElement("s");
+      s.appendChild(node);
+      node = s;
+    }
+    if (seg.bold || seg.italic) {
+      const outer = document.createElement("b");
+      const inner = (seg.bold && seg.italic) ? document.createElement("i") : outer;
+      inner.appendChild(node);
+      if (inner !== outer) outer.appendChild(inner);
+      node = outer;
+    }
+    parent.appendChild(node);
+  }
+}
+
+// A list block → its ul/ol: items at increasing depth nest inside the parent
+// li; siblings at the same depth share one list element.  ``into`` on a stack
+// entry is the array that node's siblings live in (roots, or the parent's
+// children when the node was pushed as a child).
+function buildMarkdownList(block) {
+  const roots = [];
+  const stack = [];  // [{depth, node, into}]
+  for (const item of block.items) {
+    const node = { segments: item.segments, task: item.task, ordered: item.ordered, children: [] };
+    while (stack.length && stack[stack.length - 1].depth > item.depth) stack.pop();
+    if (!stack.length) {
+      roots.push(node);
+      stack.push({ depth: item.depth, node: node, into: null });
+    } else {
+      const top = stack[stack.length - 1];
+      if (top.depth === item.depth) {
+        (top.into || roots).push(node);
+        stack[stack.length - 1] = { depth: item.depth, node: node, into: top.into };
+      } else {
+        top.node.children.push(node);
+        stack.push({ depth: item.depth, node: node, into: top.node.children });
+      }
+    }
+  }
+  const fill = (items, into) => {
+    let cur = null;
+    for (const item of items) {
+      const want = item.ordered ? "ol" : "ul";
+      if (!cur || cur.tagName !== want) {
+        cur = document.createElement(want);
+        into.appendChild(cur);
+      }
+      const li = document.createElement("li");
+      if (item.task) {
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.disabled = true;
+        box.checked = item.task === "checked";
+        li.appendChild(box);
+      }
+      appendMarkdownSegments(item.segments, li);
+      if (item.children.length) fill(item.children, li);
+      cur.appendChild(li);
+    }
+  };
+  const root = document.createElement(block.ordered ? "ol" : "ul");
+  fill(roots, root);
+  return root;
+}
+
 function renderMarkdownInto(parent, text) {
-  const lines = SkimView.markdownLines(String(text));
-  for (let li = 0; li < lines.length; li++) {
-    if (li > 0) parent.appendChild(document.createElement("br"));
-    const line = lines[li];
-    for (let si = 0; si < line.length; si++) {
-      const seg = line[si];
-      let node = document.createTextNode(seg.text);
-      if (seg.href !== null) {
-        const a = document.createElement("a");
-        a.href = seg.href;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        a.appendChild(node);
-        node = a;
+  const blocks = SkimView.markdownBlocks(String(text));
+  for (const block of blocks) {
+    if (block.kind === "paragraph") {
+      block.lines.forEach((segs, idx) => {
+        if (idx > 0) parent.appendChild(document.createElement("br"));
+        appendMarkdownSegments(segs, parent);
+      });
+    } else if (block.kind === "heading") {
+      const h = document.createElement("h" + Math.min(6, Math.max(1, block.level)));
+      appendMarkdownSegments(block.segments, h);
+      parent.appendChild(h);
+    } else if (block.kind === "code") {
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      if (block.lang) code.setAttribute("data-lang", block.lang);
+      code.textContent = block.lines.join("\n");
+      pre.appendChild(code);
+      parent.appendChild(pre);
+    } else if (block.kind === "quote") {
+      const q = document.createElement("blockquote");
+      block.lines.forEach((segs, idx) => {
+        if (idx > 0) q.appendChild(document.createElement("br"));
+        appendMarkdownSegments(segs, q);
+      });
+      parent.appendChild(q);
+    } else if (block.kind === "hr") {
+      parent.appendChild(document.createElement("hr"));
+    } else if (block.kind === "table") {
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      const htr = document.createElement("tr");
+      for (const cell of block.header) {
+        const th = document.createElement("th");
+        appendMarkdownSegments(cell, th);
+        htr.appendChild(th);
       }
-      if (seg.bold || seg.italic) {
-        const outer = document.createElement("b");
-        const inner = (seg.bold && seg.italic) ? document.createElement("i") : outer;
-        inner.appendChild(node);
-        if (inner !== outer) outer.appendChild(inner);
-        node = outer;
+      thead.appendChild(htr);
+      table.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      for (const row of block.rows) {
+        const tr = document.createElement("tr");
+        for (const cell of row) {
+          const td = document.createElement("td");
+          appendMarkdownSegments(cell, td);
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
       }
-      parent.appendChild(node);
+      table.appendChild(tbody);
+      parent.appendChild(table);
+    } else if (block.kind === "list") {
+      parent.appendChild(buildMarkdownList(block));
     }
   }
 }
@@ -1079,8 +1199,6 @@ function draw() {
       (state.chatMessages && state.chatMessages.length > 0);
   if (chatHint) chatHint.hidden = hasConversation;
   if (chatMessages) chatMessages.hidden = !hasConversation;
-  // Update save button state when chat messages change.
-  updateSaveButton();
   // Delegate chapter clicks to sendChat (no DOM change — tests check HTML).
   if (chapterMap.size > 0 && !state.chatActive) {
     result.onclick = (e) => {
@@ -1446,8 +1564,12 @@ function renderReportTabs({ sections }) {
             return;
           }
         }
-        const isAnswer = block.kind === "text" && tabBlocks.length > 0 && tabBlocks[0] && tabBlocks[0].kind === "question";
-        if (isAnswer || block.kind === "chat-assistant") {
+        // 31 (prototype): every free-text block renders markdown — the
+        // summary, the question answers and the chat tab's assistant messages.
+        // The structured blocks (key points items, chapter cards, analysis
+        // cards) keep their own markup: they are lists and cards by design,
+        // and parsing markdown inside each would double the bullets.
+        if (block.kind === "text" || block.kind === "chat-assistant") {
           renderMarkdownInto(parent, block.text);
           return;
         }
@@ -1889,7 +2011,6 @@ function setPhase(phase) {
     reportSection.classList.remove("busy");  // ensure busy class is removed
     document.querySelector("#start").disabled = false;
     if (stopButton) stopButton.disabled = true;
-    document.querySelector("#chat-stop") && (document.querySelector("#chat-stop").disabled = true);
     updateChatButtons();
     // Do NOT clear status — the caller sets the message before calling setPhase("form").
     // Hide the report tab bar when leaving report phase.
@@ -1922,7 +2043,6 @@ function setPhase(phase) {
   } else if (phase === "busy") {
     document.querySelector("#start").disabled = true;
     if (stopButton) stopButton.disabled = false;
-    document.querySelector("#chat-stop") && (document.querySelector("#chat-stop").disabled = false);
     updateChatButtons();
     // Hide the form, show the report with the busy (pulsing) indicator.
     runForm.hidden = true;
@@ -1937,7 +2057,6 @@ function setPhase(phase) {
     reportSection.hidden = false;
     reportSection.classList.remove("busy");  // hide the busy indicator
     if (stopButton) stopButton.disabled = true;
-    document.querySelector("#chat-stop") && (document.querySelector("#chat-stop").disabled = true);
     updateChatButtons();  // re-enable send when no active job (history load)
     parkChatInSection();
     // Show the report tab bar when in report phase.
@@ -2027,11 +2146,13 @@ if (newChatBtn) {
     chatReportKey = null;
     chatVideoId = null;
     chatJobId = null;
+    // A context-free chat starts a fresh history session (2026-12-12):
+    // the previous one stays stored under its own key.
+    chatSessionId = null;
     // A new chat leaves the stored report behind (user, 2026-12-08):
     // the row highlight goes with it.
     activeStoredKey = null;
     markActiveStoredRow();
-    if (chatSend) chatSend.disabled = false;
     updateChatButtons();
     // Re-render the cleared conversation: draw() empties #chat-messages and
     // brings back the empty-state hint — the previous view's bubbles (the
@@ -3086,6 +3207,7 @@ function sendChat(question, chapterIndex) {
   switchToChatTab();
   chatHint.textContent = "";
   chatSend.disabled = true;
+  chatStopRequested = false;
 
   // Track in input history for up/down navigation.
   inputHistory.push(question);
@@ -3119,11 +3241,19 @@ function sendChat(question, chapterIndex) {
     draw();
   };
 
-  // Free-form chat: send the full conversation history.
+  // Free-form chat: send the full conversation history.  The session key
+  // keeps the history entry stable across the session's questions — the
+  // server saves the conversation at every change (user, 2026-12-12: no
+  // save button; "saved at all times when anything changes").
   if (!chatReportKey && !chatVideoId) {
+    if (!chatSessionId) {
+      chatSessionId = "chat:" + Math.random().toString(36).slice(2) +
+        Date.now().toString(36);
+    }
     body.conversation = state.chatMessages
       .filter((m) => m.role === "user" || (m.role === "assistant" && m.text))
       .map((m) => ({ role: m.role, text: m.text }));
+    body.chat_session = chatSessionId;
   }
 
   fetch("/api/chat", {
@@ -3175,22 +3305,18 @@ function sendChat(question, chapterIndex) {
               chatStreaming = true;
               updateHeaderPending();
             }
-            // Free-form chat: capture the chat_key from the first response.
-            if (e.type === "chat_done" && e.chat_key && !chatReportKey && !chatVideoId) {
-              chatReportKey = e.chat_key;
-            }
           });
         }
         chatSource.addEventListener("error", () => {
           if (chatStream !== chatSource) return;
           // Only show "Connection lost" if chat_done was NOT received yet.
-          // Normal SSE closure (server finishes sending all events) fires this.
-          if (!chatDoneReceived) {
+          // Normal SSE closure (server finishes sending all events) fires
+          // this; so does a stop the user asked for (chatStopRequested) —
+          // there the closure is the point, not a failure.
+          if (!chatDoneReceived && !chatStopRequested) {
             chatHint.textContent = "Connection lost.";
-            resetChatState();
-          } else {
-            resetChatState();
           }
+          resetChatState();
         });
         return;
       }
@@ -3208,13 +3334,22 @@ function updateChatButtons() {
   // a question sent then is refused (409) and leaves orphaned bubbles on the
   // chat tab.  It unlocks when the run settles (user, 2026-12-03).
   const runBusy = jobId !== null && !SkimView.finished(state);
-  const locked = hasActiveJob || runBusy;
-  if (chatStop) {
-    chatStop.disabled = !hasActiveJob;
+  // One merged button (user, 2026-12-12: stop and send are never active at
+  // the same time): while a chat job runs it is the stop button; otherwise
+  // it is the send button — disabled while a report run locks the row.  The
+  // icon and the tooltip follow the state.
+  if (chatSend) {
+    chatSend.disabled = runBusy;
+    if (hasActiveJob) {
+      chatSend.textContent = "⏹";
+      chatSend.title = "Stop";
+    } else {
+      chatSend.textContent = "▶";
+      chatSend.title = "Send";
+    }
   }
-  chatSend.disabled = locked;
   if (chatInput) {
-    chatInput.disabled = locked;
+    chatInput.disabled = hasActiveJob || runBusy;
   }
 }
 
@@ -3299,24 +3434,6 @@ function addCopyButton(block, text) {
   return copyBtn;
 }
 
-// Chat Stop button: cancel the active chat job
-if (chatStop) {
-  chatStop.addEventListener("click", () => {
-    if (!chatJobId) return;
-    fetch("/api/cancel/" + chatJobId, {
-      method: "POST",
-      headers: { "X-Skim-Token": token },
-    })
-      .then(() => {
-        resetChatState();
-      })
-      .catch(() => {
-        // Even if cancel fails, reset the state
-        resetChatState();
-      });
-  });
-}
-
 // Clear chat button (2026-12-12, user request): delete this report's
 // conversation — confirm first, and only the conversation goes: the open
 // report stays on screen (the old reset wiped the whole view with it).
@@ -3342,58 +3459,6 @@ if (chatRestart) {
         chatHint.textContent = "Could not clear the chat.";
       });
   });
-}
-
-// Chat Save button: save the current chat session to history.
-if (chatSave) {
-  chatSave.addEventListener("click", () => {
-    if (state.chatMessages.length === 0) return;
-
-    // Build conversation list from chatMessages.
-    const conversation = state.chatMessages
-      .filter((m) => m.role === "user" || (m.role === "assistant" && m.text))
-      .map((m) => ({ role: m.role, text: m.text }));
-
-    chatSave.disabled = true;
-    chatSave.textContent = "Saving…";
-
-    fetch("/api/chat/save", {
-      method: "POST",
-      headers: { "X-Skim-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        conversation: conversation,
-        model: state.model || null,
-      }),
-    })
-      .then((r) => r.json().then((data) => ({ status: r.status, data: data })))
-      .then(({ status, data }) => {
-        if (status === 200 && data.ok) {
-          chatHint.textContent = `Saved to history as "${data.title}".`;
-          // Refresh the history list.
-          loadHistory();
-        } else {
-          chatHint.textContent = data.error || "Could not save to history.";
-        }
-      })
-      .catch(() => {
-        chatHint.textContent = "Could not save to history.";
-      })
-      .finally(() => {
-        updateSaveButton();
-      });
-  });
-}
-
-// Update save button state: enable when there are chat messages.
-function updateSaveButton() {
-  if (!chatSave) return;
-  const hasMessages = state.chatMessages.length > 0;
-  chatSave.disabled = !hasMessages || chatJobId !== null;
-  if (hasMessages && chatJobId === null) {
-    chatSave.textContent = "\uD83D\uDCCE";  // save icon
-  } else if (!chatSave.disabled) {
-    chatSave.textContent = "\uD83D\uDCCE";
-  }
 }
 
 // Rerun button: show the form with loaded parameters so the user
@@ -3553,7 +3618,24 @@ if (chatInput) {
   autoGrowReset();
 }
 
+// The chat send button is the merged send/stop button (user, 2026-12-12):
+// while a chat job runs it cancels it, otherwise it sends the question.
 chatSend.addEventListener("click", () => {
+  if (chatJobId !== null) {
+    chatStopRequested = true;
+    fetch("/api/cancel/" + chatJobId, {
+      method: "POST",
+      headers: { "X-Skim-Token": token },
+    })
+      .then(() => {
+        resetChatState();
+      })
+      .catch(() => {
+        // Even if cancel fails, reset the state
+        resetChatState();
+      });
+    return;
+  }
   const q = chatInput.value.trim();
   if (!q) {
     chatHint.textContent = "Please enter a question.";
@@ -4673,6 +4755,10 @@ function openStored(key) {
   // its key for report-based chat (user, 2026-12-06).
   viewingStoredChat = key.startsWith("chat:");
   chatReportKey = viewingStoredChat ? null : key;
+  // A stored chat keeps its own history session: follow-ups save back
+  // into the same entry (2026-12-12).  A stored report chats through its
+  // report_key, so no session key applies.
+  chatSessionId = viewingStoredChat ? key : null;
   chatVideoId = null;  // clear any stale video_id from a previous report
   // The standalone chat (the "New Chat" view) belongs to the main column:
   // a stored report opens on its own, so send the chat UI back to the

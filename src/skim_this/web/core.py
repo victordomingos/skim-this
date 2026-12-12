@@ -193,9 +193,6 @@ class WebCore:
         if route == "/api/chat/conversation":
             return self._chat_conversation(body, lower) if method == "GET" \
                 else self._error(405, "method not allowed", api=api)
-        if route == "/api/chat/save":
-            return self._chat_save(body, lower) if method == "POST" \
-                else self._error(405, "method not allowed", api=api)
         if route == "/api/cancel":
             return self._error(405, "method not allowed", api=api)
         if route.startswith("/api/events/") and method == "GET":
@@ -815,6 +812,14 @@ class WebCore:
 
         from .jobs import ChatSpec, Busy
 
+        # Free-form session key: the page holds it stable across the
+        # session's questions so the entry saves in place at every
+        # question (2026-12-12).  Only "chat:" keys are honoured — anything
+        # else falls back to the legacy first-question save.
+        chat_session = str(data.get("chat_session") or "")
+        if not chat_session.startswith("chat:"):
+            chat_session = ""
+
         spec = ChatSpec(
             video_id=video_id or "",
             report_key=report_key or "",  # task 11: save for conversation persistence
@@ -822,6 +827,7 @@ class WebCore:
             lang=lang,
             chapter_index=chapter_index,
             conversation=conversation if isinstance(conversation, list) else None,
+            chat_session=chat_session,
         )
 
         try:
@@ -905,44 +911,6 @@ class WebCore:
             return self._json(404, {"error": "not found"})
 
         return self._json(200, {"conversation": report.conversation_history or []})
-
-    def _chat_save(self, body: bytes, lower: dict) -> Response:
-        """POST /api/chat/save: save a free-form chat session to history.
-
-        Body: ``{"conversation": [{"role":"user"|"assistant","text":...}],
-        "title": "...", "model": "..."}``.  Returns ``{"ok":true,"key":"...",
-        "title":"..."}`` on success.
-        """
-        try:
-            data = json.loads(body)
-        except ValueError:
-            return self._json(400, {"error": "bad request"})
-        if not isinstance(data, dict):
-            return self._json(400, {"error": "bad request"})
-
-        conversation = data.get("conversation")
-        if not isinstance(conversation, list):
-            return self._json(400, {"error": "missing conversation"})
-
-        title = data.get("title")
-        if not isinstance(title, str) or not title.strip():
-            # Generate a title from the conversation.
-            from skim_this.history import _generate_chat_title
-
-            title = _generate_chat_title(conversation, env=dict(self.env) if self.env else None)
-
-        model = data.get("model") or ""
-        provider = data.get("provider") or ""
-
-        store = open_history(self.data_dir)
-        key = store.save_chat(
-            conversation, title,
-            model=model or None,
-            provider=provider or None,
-        )
-        if key is None:
-            return self._json(500, {"error": "storage error"})
-        return self._json(200, {"ok": True, "key": key, "title": title})
 
     def _events(self, job_id: str, lower: dict) -> Response:
         """GET /api/events/<id>: SSE stream for a job."""
@@ -1188,8 +1156,15 @@ class WebCore:
         instead of a report.
         """
         import re as _re
-        if not _re.fullmatch(r"[0-9a-f]{64}", key) and \
-           not _re.fullmatch(r"[a-zA-Z]+:[0-9a-f]{64}", key):
+        # Report keys: the bare 64-hex shape and "kind:<sha256>".  Chat
+        # keys: "chat:" plus the session key the page holds — either the
+        # 64-hex shape from generate_chat_key or a page-generated id
+        # (2026-12-12: a base36 session key 404'd here, and clicking its
+        # history item left the form — "Paste a link and press Summarize."
+        # — on screen).
+        if not (_re.fullmatch(r"[0-9a-f]{64}", key) or
+                _re.fullmatch(r"[a-zA-Z]+:[0-9a-f]{64}", key) or
+                _re.fullmatch(r"chat:[0-9A-Za-z_-]{4,128}", key)):
             return self._json(404, {"error": "not found"})
         from skim_this.service import open_history
         from . import events

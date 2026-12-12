@@ -402,12 +402,6 @@ body {
   to   { opacity: 1; transform: translateY(0); }
 }
 
-/* pulse-stop: danger stop button pulse (mockup: 1.2s box-shadow pulse). */
-@keyframes pulse-stop {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(194, 56, 47, 0.2); }
-  50%      { box-shadow: 0 0 0 4px rgba(194, 56, 47, 0.15); }
-}
-
 /* shimmer-pulse: active report tab shimmer (mockup: 2.5s opacity 0→1→0). */
 @keyframes shimmer-pulse {
   0%, 100% { opacity: 0; }
@@ -971,33 +965,6 @@ textarea:focus {
   background: var(--_danger-soft-hover);
 }
 
-/* stop-btn: danger-styled stop button with pulse animation (mockup: .btn.stop-btn). */
-.btn.stop-btn {
-  background: var(--danger-soft);
-  color: var(--danger);
-  border-color: var(--danger);
-  font-weight: 700;
-  animation: pulse-stop 1.2s ease-in-out infinite;
-}
-
-.btn.stop-btn:hover {
-  background: var(--danger);
-  color: #fff;
-}
-
-.btn.stop-btn.small {
-  font-size: 12px;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 6px;
-}
-
-.btn.stop-btn.icon-btn {
-  width: 44px;
-  padding: 0 10px;
-  justify-content: center;
-}
-
 .btn.small {
   padding: 0 10px;
   height: 32px;
@@ -1518,8 +1485,11 @@ textarea:focus {
    as a <ul>, and a copy in #result would show them twice while streaming.
    .question: the form questions are drawn in the chat panel as bubbles, and
    the copy in #result showed them on every tab while a run was in flight
-   (user, 2026-12-03).  The block stays in the DOM for the page tests. */
-#report #result > :is(.summary, .chapter, .question, .chat-user, .chat-assistant, .text, .analysis, .pace, .item) {
+   (user, 2026-12-03).  .chapter-notice: the detected-sections banner belongs
+   to the chapters tab — its #result copy showed it on every tab while a run
+   was in flight (user screenshot, 2026-12-12).  The block stays in the DOM
+   for the page tests. */
+#report #result > :is(.summary, .chapter, .chapter-notice, .question, .chat-user, .chat-assistant, .text, .analysis, .pace, .item) {
   display: none;
 }
 
@@ -1712,6 +1682,14 @@ textarea:focus {
   max-width: var(--content-max);
 }
 
+/* The cards grid is the analysis panel's first element: the same breathing
+   room below the tab bar as the other tabs' first element (the chapters'
+   first card and the summary's header card sit 10px down — user,
+   2026-12-12). */
+.report-tab-panel .analysis {
+  margin-top: 10px;
+}
+
 @media (min-width: 700px) {
   .analysis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1881,9 +1859,11 @@ textarea:focus {
 
 /* 2026-12-12: the chapters tab's banner when the sections are detected —
    the "Sections (detected)" heading lives in #result (hidden at the
-   terminal), so the tab carries its own notice on top. */
+   terminal), so the tab carries its own notice on top.  It is the panel's
+   first element: the same 10px top margin as the other tabs' first element
+   (user screenshot, 2026-12-12: "still missing margin above it"). */
 .chapter-notice {
-  margin: 0 0 10px;
+  margin: 10px 0 10px;
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-left: 3px solid var(--warn);
@@ -3496,6 +3476,71 @@ textarea:focus {
   border: 1px solid var(--border);
   border-radius: 12px 12px 6px 12px;
   animation: bubble-in var(--transition-slow) ease-out;
+}
+
+/* 31 (prototype, user 2026-12-12): markdown blocks inside rendered text —
+   the chat bubbles and the report text blocks (class = block.kind).  The
+   chrome's own h1/h2/h3 live outside these containers, so the heading sizes
+   below cannot touch the sidebar, the report title or the settings. */
+.chat-bubble h1, .text h1, .chat-assistant h1 { font-size: 1.25em; margin: 0.4em 0 0.2em; }
+.chat-bubble h2, .text h2, .chat-assistant h2 { font-size: 1.15em; margin: 0.4em 0 0.2em; }
+.chat-bubble h3, .text h3, .chat-assistant h3 { font-size: 1.05em; margin: 0.35em 0 0.15em; }
+.chat-bubble h4, .text h4, .chat-assistant h4,
+.chat-bubble h5, .text h5, .chat-assistant h5,
+.chat-bubble h6, .text h6, .chat-assistant h6 { font-size: 1em; margin: 0.3em 0 0.1em; }
+.chat-bubble ul, .text ul, .chat-assistant ul,
+.chat-bubble ol, .text ol, .chat-assistant ol { margin: 0.3em 0; padding-left: 1.4em; }
+.chat-bubble li, .text li, .chat-assistant li { margin: 0.12em 0; }
+.chat-bubble li input[type="checkbox"], .text li input[type="checkbox"],
+.chat-assistant li input[type="checkbox"] { margin-right: 0.45em; }
+.chat-bubble li ul, .chat-bubble li ol, .text li ul, .text li ol,
+.chat-assistant li ul, .chat-assistant li ol { margin: 0.12em 0; }
+.chat-bubble pre, .text pre, .chat-assistant pre {
+  margin: 0.4em 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  overflow-x: auto;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.chat-bubble code, .text code, .chat-assistant code,
+.chat-bubble pre, .text pre, .chat-assistant pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.chat-bubble code, .text code, .chat-assistant code {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.chat-bubble pre code, .text pre code, .chat-assistant pre code {
+  background: none;
+  padding: 0;
+}
+.chat-bubble blockquote, .text blockquote, .chat-assistant blockquote {
+  margin: 0.4em 0;
+  padding: 2px 10px;
+  border-left: 3px solid var(--border);
+  opacity: 0.9;
+}
+.chat-bubble hr, .text hr, .chat-assistant hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 0.6em 0;
+}
+.chat-bubble table, .text table, .chat-assistant table {
+  border-collapse: collapse;
+  margin: 0.4em 0;
+  font-size: 13px;
+}
+.chat-bubble th, .text th, .chat-assistant th,
+.chat-bubble td, .text td, .chat-assistant td {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  text-align: left;
+}
+.chat-bubble th, .text th, .chat-assistant th {
+  background: color-mix(in srgb, currentColor 6%, transparent);
 }
 
 /* ── Busy report (pulse dot) ────────────────────────────────────────────────── */
