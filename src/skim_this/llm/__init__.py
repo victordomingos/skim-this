@@ -33,6 +33,7 @@ from skim_this.tasks import questions as _questions_task
 from skim_this.tasks import summary as _summary_task
 from skim_this.tasks import title as _title_task
 from skim_this.tasks import system_prompt
+from skim_this.tasks.replies import salvage_json_object
 
 DEFAULT_MAX_TOKENS = 4096
 THINK_MAX_TOKENS = 16384
@@ -959,6 +960,72 @@ def _combined_with_usage(
 # ── Analysis (single-call) helpers ------------------------------------------------
 
 
+def _analysis_empty(analysis: dict[str, object] | None) -> bool:
+    """True when the analysis holds no valid dimension (None, empty, or
+    every requested dimension ``None``)."""
+    if not analysis:
+        return True
+    return all(v is None for v in analysis.values())
+
+
+def _parse_analysis(text: str, dimensions: list[str]) -> dict[str, object] | None:
+    """``analysis.parse`` that never raises: a broken parse is None."""
+    try:
+        return _analysis_task.parse(text, dimensions)
+    except Exception:
+        return None
+
+
+def _parse_analysis_object(
+    raw: dict[str, object], dimensions: list[str]
+) -> dict[str, object] | None:
+    """``analysis.parse_object`` that never raises: None on any failure."""
+    try:
+        return _analysis_task.parse_object(raw, dimensions)
+    except Exception:
+        return None
+
+
+def _correction_prompt(original: str, broken: str) -> str:
+    """The original task plus the failed reply, asking for the corrected
+    JSON (user, 2026-12-12: resolve locally first — ``salvage_json_object``
+    — and only then ask the LLM to return a retificado version).
+
+    The broken reply is capped: a looping or huge one must not push the
+    transcript out of the context.
+    """
+    cap = 6000
+    shown = broken if len(broken) <= cap else broken[:cap] + "\n[… reply truncated …]"
+    return (
+        original
+        + "\n\n---\nYour previous reply was not a valid JSON object with the "
+        "requested analysis keys:\n"
+        + shown
+        + "\n---\nReturn the complete corrected JSON object only — no "
+        "explanation, no code fences, nothing else. If the previous reply was "
+        "cut off, complete it from where it stopped."
+    )
+
+
+def _merge_usage(first: LlmUsage, second: LlmUsage) -> LlmUsage:
+    """The usage of two calls to the same stage: tokens, times and the
+    request count summed; ``truncated``/``repeating`` fire when either
+    call carried them; ``ttft`` stays the first call's."""
+    return LlmUsage(
+        prompt_tokens=first.prompt_tokens + second.prompt_tokens,
+        completion_tokens=first.completion_tokens + second.completion_tokens,
+        total_tokens=first.total_tokens + second.total_tokens,
+        reasoning_tokens=first.reasoning_tokens + second.reasoning_tokens,
+        prompt_token_time=first.prompt_token_time + second.prompt_token_time,
+        total_token_time=first.total_token_time + second.total_token_time,
+        total_time=first.total_time + second.total_time,
+        ttft=first.ttft or second.ttft,
+        request_count=first.request_count + second.request_count,
+        truncated=first.truncated or second.truncated,
+        repeating=first.repeating or second.repeating,
+    )
+
+
 def _analyze_with_usage(
     llm: Llm,
     content: Content,
@@ -973,18 +1040,25 @@ def _analyze_with_usage(
     transcript: "Transcript | None" = None,
     cancel: threading.Event | None = None,
 ) -> tuple[dict[str, object] | None, LlmUsage]:
-    """Run a single analysis call and return (analysis_dict, usage).
+    """Run the analysis and return (analysis_dict, usage).
 
     Sends ONE prompt requesting **only** the requested dimensions
-    (``sentiment``, ``tone``, ``rhythm``).  On JSON parse failure,
-    returns a dict with all dimensions set to ``None``.
+    (``sentiment``, ``tone``, ``rhythm``, ``structure``, ``clarity``).
+    When the reply holds no valid JSON, the text is first salvaged
+    locally (``replies.salvage_json_object`` — a reply cut mid-JSON keeps
+    the fields it completed); only when that salvages nothing does a
+    second call ask the model for the corrected JSON (user, 2026-12-12:
+    resolve locally first, then ask the LLM to return a retificado
+    version).  When both fail, returns a dict with all dimensions set to
+    ``None`` — the pipeline turns that into a visible notice.
 
     ``words_per_minute`` for ``rhythm`` is **computed in code**,
     not from the LLM response:
     ``round(transcript.word_count / (content.duration / 60))``.
 
     Returns ``(analysis_dict, LlmUsage)`` where *analysis_dict* maps
-    dimension names to validated sub-dicts (or ``None``).
+    dimension names to validated sub-dicts (or ``None``); after a
+    corrected retry the usage sums both calls (``request_count`` 2).
 
     The reply is machine JSON and is streamed inside, never shown: when
     *on_token* is ``None`` the request still gets the no-op
@@ -1026,13 +1100,43 @@ def _analyze_with_usage(
         **_cancel_kw(cancel),
     )
     # Parse and validate the JSON response.
-    try:
-        analysis = _analysis_task.parse(text, dimensions)
-    except Exception:
-        analysis = None
+    analysis = _parse_analysis(text, dimensions)
+
+    if _analysis_empty(analysis):
+        # B: the reply may have been cut mid-JSON (the reply limit, a
+        # stream that closed early) — salvage the fields that completed
+        # before giving up on it (user, 2026-12-12: local first).
+        salvaged = salvage_json_object(text)
+        if salvaged is not None:
+            repaired = _parse_analysis_object(salvaged, dimensions)
+            if not _analysis_empty(repaired):
+                analysis = repaired
+
+    if _analysis_empty(analysis):
+        # C: nothing salvageable — ask the model for the corrected
+        # reply, one retry only.
+        correction = _correction_prompt(full_prompt, text)
+        on_prompt("Analysis (corrected)", system_text, correction)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        text, second_usage = call(
+            system_prompt(language),
+            correction,
+            on_token=_wrap_token(_no_token, cancel),
+            request_start_time=time.monotonic(),
+            **_cancel_kw(cancel),
+        )
+        analysis = _parse_analysis(text, dimensions)
+        if _analysis_empty(analysis):
+            salvaged = salvage_json_object(text)
+            if salvaged is not None:
+                repaired = _parse_analysis_object(salvaged, dimensions)
+                if not _analysis_empty(repaired):
+                    analysis = repaired
+        usage = _merge_usage(usage, second_usage)
 
     if analysis is None:
-        # No valid JSON → all dimensions are None.
+        # No valid JSON from either call → all dimensions are None.
         analysis = {d: None for d in dimensions}
 
     # Compute words_per_minute for rhythm: only when the LLM returned

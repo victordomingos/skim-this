@@ -98,3 +98,71 @@ def complete_objects(text: str) -> list[dict[str, object]]:
             objects.append(value)
         pos = end_pos
     return objects
+
+
+def salvage_json_object(text: str) -> dict[str, object] | None:
+    """Best-effort recovery of a JSON object from a reply that was cut off.
+
+    ``extract_json_object`` needs a complete object; a reply stopped
+    mid-JSON (the reply limit, a stream that closed early) holds none,
+    even when it finished some of its fields.  This walks from each ``{``
+    tracking strings and bracket depth; every ``}`` that brings the depth
+    back to the root object marks a point where a top-level value had
+    completed.  When the text runs out mid-object, the prefixes up to the
+    cut points are closed and parsed — longest first: the unfinished tail
+    is dropped and the completed fields survive.  Returns the dict, or
+    ``None`` when there is nothing salvageable.  Nothing raises.
+    """
+    import json as _json
+
+    if not text:
+        return None
+    dec = _json.JSONDecoder()
+    pos = 0
+    while True:
+        brace = text.find("{", pos)
+        if brace == -1:
+            return None
+        try:
+            value, _end = dec.raw_decode(text, brace)
+        except _json.JSONDecodeError:
+            value = None
+        if value is not None:
+            if isinstance(value, dict):
+                return value
+            pos = brace + 1
+            continue
+        # Truncated from here: collect the cut points (each a completed
+        # top-level value) and try the longest prefix first.
+        cuts: list[int] = []
+        depth = 0
+        in_str = False
+        esc = False
+        i = brace
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch in "{[":
+                depth += 1
+            elif ch in "}]":
+                depth -= 1
+                if depth == 1 and ch == "}":
+                    cuts.append(i + 1)
+            i += 1
+        for cut in reversed(cuts):
+            try:
+                value = _json.loads(text[brace:cut] + "}")
+            except _json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                return value
+        pos = brace + 1

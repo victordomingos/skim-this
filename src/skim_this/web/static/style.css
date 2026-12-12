@@ -3156,14 +3156,17 @@ textarea:focus {
   height: clamp(140px, 24vh, 300px);
 }
 
-.pace .bar {
+/* .pace-bar, not .bar: the header's .bar rule sets height: 56px, which
+   SVG2 applies as a geometry property and which would override every
+   rect's height attribute (floating bases, user screenshot 2026-12-12). */
+.pace .pace-bar {
   fill: var(--accent);
   opacity: 0.45;
   rx: 1;
   transition: opacity 0.15s ease;
 }
 
-.pace .bar:hover {
+.pace .pace-bar:hover {
   opacity: 1;
 }
 

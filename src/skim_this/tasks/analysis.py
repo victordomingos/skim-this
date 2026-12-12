@@ -68,12 +68,23 @@ def parse(
     sub-dicts (or ``None``), or ``None`` when no valid JSON was
     found.
     """
-    import json as _json
-
     raw = extract_json_object(text)
     if raw is None:
         return None
 
+    return parse_object(raw, dimensions)
+
+
+def parse_object(
+    raw: dict[str, object],
+    dimensions: list[str],
+) -> dict[str, object]:
+    """Validate an already-extracted analysis object (see ``parse``).
+
+    The caller holds the dict — e.g. salvaged from a reply that was cut
+    off mid-JSON (``replies.salvage_json_object``) — and the same
+    validation runs over it.
+    """
     # Build the result dict with None for each requested dimension.
     result: dict[str, object] = {d: None for d in dimensions}
 

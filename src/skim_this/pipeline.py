@@ -766,6 +766,16 @@ def run(
         on_stage_end("analysis", None, analysis_result, usage["analysis"], elapsed)
         for notice in reply_notices("the analysis", usage["analysis"]):
             on_notice(notice)
+        # A (user, 2026-12-12): when the analysis reply — even after the
+        # local salvage and the corrected re-ask — held no valid
+        # dimension, say so: every card stays "No disponible." and
+        # silence would read as a rendering bug.
+        if analysis_result is None or not any(
+                v is not None for v in analysis_result.values()):
+            on_notice(
+                "The analysis reply was not valid JSON — the analysis cards "
+                "stay empty. Run it again to ask the model once more."
+            )
         _store_partial()
 
     # Apply the silent title translation (if any) to the content before

@@ -418,7 +418,10 @@ function drawPace(block) {
     link.setAttribute("target", "_blank");
 
     const rect = document.createElementNS(svgNS, "rect");
-    rect.setAttribute("class", "bar");
+    // Not "bar": the header's .bar rule sets height: 56px, and SVG2 makes
+    // height a CSS geometry property — a rect named "bar" renders 56 units
+    // tall with its base floating off the zero line (user, 2026-12-12).
+    rect.setAttribute("class", "pace-bar");
     rect.setAttribute("x", String(x));
     rect.setAttribute("width", String(Math.max(w - 2, 1)));
     rect.setAttribute("height", String(h));
