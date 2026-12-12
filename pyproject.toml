@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "skim-this"
+version = "0.1.0"
+description = "Skim YouTube videos with a local or remote LLM: summary, key points, questions and analysis."
+# yt-dlp needs >=3.11; youtube-transcript-api 1.2.4 caps at <3.15.
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "yt-dlp>=2026.10.26",  # no upper bound: YouTube changes often, keep it current
+    "youtube-transcript-api>=1.2,<2",
+    "typer>=0.27,<0.28",   # still 0.x: minor bumps may break the CLI
+    "rich>=14,<16",
+    "httpx>=0.28,<1",      # 1.0 is in pre-release and may break the API
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9"]
+mlx = ["mlx-lm>=0.32,<0.33"]  # Apple Silicon only (runs the model in-process)
+# The recommended server for skim-this-serve; uvicorn is still 0.x, so the minor version is pinned.
+web = ["starlette>=1.10,<2", "uvicorn>=0.54,<0.55"]
+
+[project.scripts]
+skim-this = "skim_this.cli:entrypoint"
+skim = "skim_this.cli:entrypoint"
+skim-this-serve = "skim_this.web:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = ["slow: long test matrices (select with '-m slow')"]

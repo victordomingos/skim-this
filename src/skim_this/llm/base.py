@@ -116,6 +116,9 @@ class LlmConfig:
     request.  ``reasoning_effort``, when set, is sent as the
     ``reasoning_effort`` field of every request: ``"none"`` turns
     reasoning off on LM Studio for the models that reason.
+    ``retries`` is the number of retries after the first attempt for
+    transient failures (timeouts, connection errors, 429/5xx) — see
+    :mod:`skim_this.llm.retries`.
     """
 
     provider: str
@@ -125,3 +128,4 @@ class LlmConfig:
     timeout: int = 120
     max_tokens: int = 4096
     reasoning_effort: str | None = None
+    retries: int = 3

@@ -61,6 +61,7 @@ def build_prompt(
     description: str,
     transcript: str,
     question: str,
+    facts: list[str] | None = None,
 ) -> str:
     """Build a question prompt for the LLM.
 
@@ -69,7 +70,17 @@ def build_prompt(
     sentences, or a short list if the question asks for a list).
     If the source does not contain the answer, say so instead of
     inventing.  No meta-commentary.
+
+    *facts* (2026-12-11) are computed figures the app knows and the
+    transcript does not carry (e.g. the overall speaking pace); they go
+    between the transcript and the question so an answer about them starts
+    from the app's number.
     """
+    facts_text = ""
+    if facts:
+        facts_text = ("Context facts:\n"
+                      + "\n".join(f"- {f}" for f in facts)
+                      + "\n\n")
     return (
         f"Answer the following question about the video in "
         f"{language}. Be concise and direct (1-3 sentences, or a "
@@ -80,5 +91,6 @@ def build_prompt(
         f"Video title: {title}\n"
         f"Description: {description}\n"
         f"Transcript:\n{transcript}\n\n"
+        f"{facts_text}"
         f"Question: {question}"
     )

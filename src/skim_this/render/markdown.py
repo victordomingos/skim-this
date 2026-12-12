@@ -73,8 +73,14 @@ def to_markdown(report: Report, sections: tuple[str, ...]) -> str:
         if report.chapters:
             for ch in report.chapters:
                 url = v.url_at(ch.start)
-                line = f"- **[{format_timestamp(ch.start)}]({url})** {sanitize(ch.title)}"
-                line += f" ({format_length(ch.end - ch.start)})"
+                # 6b: same shape as the terminal — "Translated (original) —
+                # 2m10" when there is a translation.
+                dur = format_length(ch.end - ch.start)
+                if ch.translated_title:
+                    title = f"{sanitize(ch.translated_title)} ({sanitize(ch.title)}) — {dur}"
+                else:
+                    title = f"{sanitize(ch.title)} ({dur})"
+                line = f"- **[{format_timestamp(ch.start)}]({url})** {title}"
                 if ch.summary:
                     line += "  "  # markdown line break
                     parts.append(line)

@@ -103,7 +103,7 @@ def analysis_lines(analysis: dict[str, object]) -> list[str]:
       (dash only when *notes* exists);
     - ``Tone: <formality>, <register> (<confidence with 2 decimals>) —
       <features separated by ", ">`` (dash only when *features* exists);
-    - ``Rhythm: <pacing>, <wpm> wpm — <rhetorical_devices separated
+    - ``Pacing: <pacing>, <wpm> wpm — <rhetorical_devices separated
       by ", ">`` (dash only when *devices* exist);
     - a dimension that is ``None`` → ``<Name>: (not available)``;
     - a dimension with no valid fields is not shown (not requested).
@@ -118,7 +118,10 @@ def analysis_lines(analysis: dict[str, object]) -> list[str]:
             continue  # not requested → do not show
         val = analysis[dim_name]
         if val is None:
-            label = dim_name.title()
+            # 2026-12-11: the rhythm dimension displays as "Pacing" (the
+            # English word for the speech pace); the others match their key.
+            label = {"sentiment": "Sentiment", "tone": "Tone",
+                     "rhythm": "Pacing"}[dim_name]
             lines.append(f"{label}: (not available)")
             continue
         d = val
@@ -175,7 +178,7 @@ def analysis_lines(analysis: dict[str, object]) -> list[str]:
             tail_parts: list[str] = []
             if dev_parts:
                 tail_parts.append(", ".join(dev_parts))
-            line = f"Rhythm: {', '.join(pp)}"
+            line = f"Pacing: {', '.join(pp)}"
             if tail_parts:
                 line += f" — {tail_parts[0]}"
             lines.append(line)

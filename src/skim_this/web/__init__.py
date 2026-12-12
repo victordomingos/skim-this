@@ -125,7 +125,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="do not open a browser window")
     parser.add_argument("--log", action="store_true",
                         help="write a detailed log of jobs, events and LLM "
-                             "calls to <data dir>/skim-this.log (for debugging)")
+                             "calls to a per-session file in the data dir "
+                             "(skim-this-<stamp>.log; the oldest beyond the "
+                             "newest ten are pruned)")
     parser.add_argument("--log-file", metavar="PATH", default=None,
                         help="write the detailed log to PATH (implies --log)")
     args = parser.parse_args(argv)
@@ -141,12 +143,18 @@ def main(argv: list[str] | None = None) -> int:
 
     from .core import WebCore
     from skim_this import config
+    from skim_this.storage import ensure_migrated
 
     data_dir = str(config.data_dir())
+    # The one database (settings, history, YouTube cache) is ready before
+    # the first request; the legacy files are moved into it once.
+    ensure_migrated(data_dir, config.cache_dir())
     if args.log or args.log_file:
-        from .logging_setup import setup_logging
-        log_file = args.log_file or (data_dir + "/skim-this.log")
+        from .logging_setup import (prune_session_logs, session_log_file,
+                                    setup_logging)
+        log_file = args.log_file or session_log_file(data_dir)
         setup_logging(log_file)
+        prune_session_logs(data_dir)
         print(f"skim this: logging to {log_file}", file=sys.stderr)
 
     return serve(WebCore(server=server, data_dir=data_dir),

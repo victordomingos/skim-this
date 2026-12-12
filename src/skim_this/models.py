@@ -34,7 +34,10 @@ class ChapterSummary:
 
     ``source`` is ``"youtube"`` for YouTube-defined chapters or
     ``"detected"`` when chapters were produced by a transcript
-    analysis step.
+    analysis step.  ``translated_title`` (plan item 6a) is the title in
+    the report's output language when it differs from ``title``; it is
+    ``None`` when there is no translation (same language, detected
+    sections, or a single-chapter fallback).
     """
 
     start: float
@@ -42,6 +45,7 @@ class ChapterSummary:
     title: str
     summary: str
     source: str
+    translated_title: str | None = None
 
     @property
     def duration(self) -> float:
@@ -148,6 +152,7 @@ class Report:
                     "title": c.title,
                     "summary": c.summary,
                     "source": c.source,
+                    "translated_title": c.translated_title,
                     "url": self.content.url_at(c.start),
                 }
                 for c in self.chapters

@@ -52,6 +52,14 @@
   --sidebar-w: clamp(360px, 30vw, 450px);
   --header-h: 56px;
   --content-max: 780px;
+  /* Radius scale (mockup-full-v3 :193/201): the app file referenced
+     --radius-sm/md/lg/pill without ever defining them, so every
+     border-radius: var(--radius-*) computed to 0 — square corners on the
+     icon buttons and the chip-like control (found 2026-12-07, 5a audit). */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
   /* Helpers: replaced color-mix() with explicit values matching mockup. */
   --_hover: #f7f7f5;
   --_dim: rgba(30, 30, 28, 6.3%);
@@ -79,7 +87,25 @@
   /* The group header's fill (user, 2026-12-04): darker than the panel so
      the section head reads as a band — still glass, semi-transparent and
      blurred by the rule below; the dark blocks redefine it. */
-  --_head-fill: color-mix(in srgb, var(--border) 50%, transparent);
+  --_head-fill: color-mix(in srgb, var(--border) 75%, var(--panel));
+  /* The collapsed head's fill (user, 2026-12-08): a collapsed group is
+     just its head, so the head absorbs a little of the rows' frosted
+     glass — a touch darker, a vertical gradient from the deeper tint at
+     the top down to the base tint, the frost reading as depth. */
+  --_head-fill-collapsed: linear-gradient(180deg,
+      color-mix(in srgb, var(--border) 70%, var(--panel)),
+      color-mix(in srgb, var(--border) 45%, var(--panel)));
+  /* The group head's glass relief (user, 2026-12-08): a faint specular
+     line on top and a soft wide lift, the band button's recipe
+     (--_glass-shadow), so the head reads as a raised sheet of glass. */
+  --_head-relief: inset 0 1px 0 rgba(255, 255, 255, 0.55), var(--_btn-lift);
+  /* The head's own shadow (user, 2026-12-08): the inset specular line
+      ALONE — no outer lift.  The heads stack at the sticky line and the
+      stacked outer shadows piled into halos ("do not accumulate all those
+      shadows"); an inset shadow stays inside the box, so the stack reads as
+      one raised sheet.  --_head-relief (with the lift) remains for the
+      opened row's frozen glass. */
+  --_head-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
   --_glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), var(--_btn-lift);
 }
 
@@ -127,7 +153,12 @@
     --_glass-hi: rgba(255, 255, 255, 0.1);
     --_glass-edge: rgba(255, 255, 255, 0.14);
     --_btn-lift: 0 1px 2px rgba(0, 0, 0, 0.5), 0 3px 10px rgba(0, 0, 0, 0.4);
-    --_head-fill: color-mix(in srgb, var(--bg) 85%, transparent);
+    --_head-fill: color-mix(in srgb, var(--border) 55%, var(--bg));
+    --_head-fill-collapsed: linear-gradient(180deg,
+        color-mix(in srgb, var(--bg) 97%, var(--panel)),
+        color-mix(in srgb, var(--bg) 72%, var(--panel)));
+    --_head-relief: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--_btn-lift);
+    --_head-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
     --_glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--_btn-lift);
   }
 }
@@ -174,7 +205,12 @@
     --_glass-hi: rgba(255, 255, 255, 0.1);
     --_glass-edge: rgba(255, 255, 255, 0.14);
     --_btn-lift: 0 1px 2px rgba(0, 0, 0, 0.5), 0 3px 10px rgba(0, 0, 0, 0.4);
-    --_head-fill: color-mix(in srgb, var(--bg) 85%, transparent);
+    --_head-fill: color-mix(in srgb, var(--border) 55%, var(--bg));
+    --_head-fill-collapsed: linear-gradient(180deg,
+        color-mix(in srgb, var(--bg) 97%, var(--panel)),
+        color-mix(in srgb, var(--bg) 72%, var(--panel)));
+    --_head-relief: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--_btn-lift);
+    --_head-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
     --_glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--_btn-lift);
 }
 
@@ -766,6 +802,87 @@ textarea:focus {
 
 .config-grid select:focus {
   border-color: var(--focus);
+}
+
+/* Length ruler (user, 2026-12-11: "controlo tipo régua"): the native range
+   gives drag and keyboard; the ticks label the stops and the active one
+   follows the value.  The select stays hidden as the source of the value. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* The ruler is a custom slider (user, 2026-12-11): track, fill and thumb
+   are positioned by the SAME percentage as the tick labels, so a label sits
+   exactly under its stop — the native range insets its thumb by half its
+   width and the labels never lined up with the stops.  The select stays
+   hidden as the source of the value. */
+.size-cell {
+  display: block;
+}
+
+.size-ruler {
+  padding: 10px 10px 0;  /* room for the thumb at the ends */
+  cursor: pointer;
+}
+
+.size-ruler:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
+
+.size-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+}
+
+.size-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.size-thumb {
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  transform: translate(-50%, -50%);
+}
+
+.size-ticks {
+  position: relative;
+  height: 16px;
+  margin-top: 6px;
+}
+
+.size-ticks span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.size-ticks span.active {
+  color: var(--accent);
+  font-weight: 700;
 }
 
 /* ── Questions section ──────────────────────────────────────────────────────── */
@@ -1486,6 +1603,7 @@ textarea:focus {
    text column right (time pill + title, desc below as a sibling). */
 .report-tab-panel .chapter {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: flex-start;
   padding: 12px;
@@ -1514,12 +1632,58 @@ textarea:focus {
   flex: none;
 }
 
+/* The title column (user, 2026-12-11): the title + duration line, then the
+   original title aligned under the translated one. */
+.report-tab-panel .chapter .ch-body {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.report-tab-panel .chapter .ch-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
 .report-tab-panel .chapter .ch-title {
   flex: 1 1 0;
   min-width: 0;
   font-size: 15px;
   font-weight: 600;
   color: var(--text);
+}
+
+/* The title links to the timestamp (9a); the duration sits at the line's
+   end (9g, like the CLI's "(12m40)"); a translated title shows the
+   original as a subtle italic line under it (6c). */
+.report-tab-panel .chapter a.ch-title:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.report-tab-panel .chapter .ch-dur {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.report-tab-panel .chapter .ch-original {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--muted);
+}
+
+/* The chapter summary lives in the title column (grouped in app.js), so it
+   aligns with the title instead of spanning the full width. */
+.report-tab-panel .chapter .ch-summary {
+  font-size: 14px;
+  color: var(--muted);
+  margin-top: 2px;
 }
 
 /* Chapter summary: styled as the bottom part of the chapter card (follows .chapter). */
@@ -1540,16 +1704,22 @@ textarea:focus {
 
 .analysis {
   display: grid;
-  grid-template-columns: 1fr;
+  /* minmax(0, 1fr): equal columns — with a plain 1fr the auto minimum let
+     the wider card's column stretch past the other (user, 2026-12-11:
+     "sentiment e tone não ficam com a mesma largura e deviam"). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   max-width: var(--content-max);
 }
 
 @media (min-width: 700px) {
   .analysis {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  /* Rhythm (with the pace chart) needs more space: its own full-width row
+     (user, 2026-12-11: "movessemos, em ecrãs grandes, para baixo, ocupando
+     a linha toda"). */
   .dimension.rhythm {
     grid-column: 1 / -1;
   }
@@ -1557,11 +1727,9 @@ textarea:focus {
 
 @media (min-width: 1500px) {
   .analysis {
-    grid-template-columns: repeat(3, 1fr);
-  }
-
-  .dimension.rhythm {
-    grid-column: auto;
+    /* The 780px cap left the right half of the panel empty on wide screens
+       (user, 2026-12-11) while the header used the full width. */
+    max-width: none;
   }
 }
 
@@ -1596,6 +1764,71 @@ textarea:focus {
   margin: 0 0 4px 0;
 }
 
+/* The structure card's plan (2026-12-11): the moves in order, like a table
+   of contents — compact list, muted text, accent numbers. */
+.dimension .outline {
+  margin: 0 0 6px;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.dimension .outline li {
+  margin: 2px 0;
+}
+
+.dimension .outline li::marker {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* 2026-12-11: the visual anchors of the two text-only cards — a glyph beside
+   the name, the clarity meter, the closure badge (ok/warn/danger tokens). */
+.dimension-name .dimension-glyph {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+
+.level-meter {
+  display: flex;
+  gap: 4px;
+  margin: 2px 0 6px;
+}
+
+.level-meter span {
+  width: 22px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+}
+
+.level-meter span.on {
+  background: var(--accent);
+}
+
+.summary .closure-badge {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  padding: 2px;
+  margin-right: 6px;
+  border-radius: 4px;
+  vertical-align: -2px;
+  color: var(--muted);
+  background: var(--_dim);
+}
+
+.summary .closure-badge svg {
+  width: 10px;
+  height: 10px;
+}
+
+.summary .closure-badge.delivers { color: var(--ok); background: var(--ok-soft); }
+.summary .closure-badge.partial { color: var(--warn); background: var(--warn-soft); }
+.summary .closure-badge.missing { color: var(--danger); background: var(--danger-soft); }
+
 .summary {
   font-size: 13px;
   color: var(--muted);
@@ -1621,17 +1854,46 @@ textarea:focus {
 }
 
 .chips li {
-  font-size: 12px;
+  font-size: 11px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--_accent-strong);
+  /* 5f (user, 2026-12-11): the blue chips read as links — neutral at rest;
+     the accent hint lives on the clickable card's hover (below). */
+  background: transparent;
+  color: var(--muted);
   border: 1px solid var(--border);
 }
 
-.dimension.rhythm .chips li {
-  margin-top: 28px;
+.dimension:hover .chips li {
+  background: var(--accent-soft);
+  color: var(--_accent-strong);
 }
+
+/* 2026-12-12: the feature chips that ask a question get a pointer and a
+   per-chip hover (the card hover above already tints all of them). */
+.chips li.chip-ask {
+  cursor: pointer;
+}
+
+.chips li.chip-ask:hover {
+  border-color: var(--accent);
+}
+
+/* 2026-12-12: the chapters tab's banner when the sections are detected —
+   the "Sections (detected)" heading lives in #result (hidden at the
+   terminal), so the tab carries its own notice on top. */
+.chapter-notice {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+
 
 .scale.sentiment {
   padding-bottom: 4px;
@@ -1642,7 +1904,13 @@ textarea:focus {
   height: 6px;
   border-radius: 3px;
   background: var(--border);
-  margin-top: var(--space-3);
+  /* Room for the floating .marker-label above the line (5a): the label is
+     absolute and sits ~22px above the track, so the track needs real space
+     above it or the label lands on the card's title.  Was var(--space-3),
+     a token this file never defines — invalid at computed-value time, so
+     margin-top fell back to 0 and the label overlapped the title (user,
+     2026-12-07: "SENTIMENT" + "gative, -0.20" on top of each other). */
+  margin-top: 24px;
 }
 
 .marker {
@@ -1680,19 +1948,22 @@ textarea:focus {
 
 .steps {
   display: flex;
+  flex-wrap: wrap;
   list-style: none;
   padding: 0;
   margin: 0;
   gap: 4px;
 }
 
+/* Compact pills (user, 2026-12-11: the stretched bordered buttons read too
+   big): auto width, 11px, chip-like radius; the current one stays filled. */
 .steps li {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   text-align: center;
-  font-size: 12px;
-  padding: 3px 4px;
-  border-radius: 4px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
   background: var(--border);
   color: var(--text);
   border: 1px solid var(--border);
@@ -1837,7 +2108,16 @@ textarea:focus {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0;
+  /* A constant height for every head (user, 2026-12-08): the head's
+     height and its content's padding never vary — the title reserves
+     two lines with a fixed height (below), so no head is taller than
+     another and the one at the sticky line covers the next exactly. */
+  min-height: 40px;
+  /* Air between groups (user, 2026-12-07): a real gap above each head — on
+     top of the list's 2px gap — so a group reads as a block: the head band
+     opens it, the gap closes it.  The first head keeps sitting against the
+     filter row (below). */
+  margin: 8px 0 0;
   padding: 10px 16px 4px;
   border-top: 1px solid var(--border);
   /* Emphasized a little more (user, 2026-12-04, 12k): the title reads as
@@ -1849,26 +2129,75 @@ textarea:focus {
   text-transform: uppercase;
   color: var(--text);
   background: var(--_head-fill);
+  /* Glass relief (user, 2026-12-08): rounded corners and the inset
+     specular line on top — but no outer shadow: the heads stack at the
+     sticky line and the stacked outer shadows piled into halos (user,
+     2026-12-08: "do not accumulate all those shadows").  --_head-shadow is
+     the inset line alone, per theme; the head still reads as a raised
+     sheet thanks to the radius + specular. */
+  border-radius: var(--radius-md);
+  box-shadow: var(--_head-shadow);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+}
+
+/* The head is liquid glass too (user, 2026-12-08): where the engine accepts
+   url() filters in backdrop-filter (app.js probe, .has-liquid-lens on <html>),
+   the head's blur gains the #liquid-lens refraction — the rows sliding to or
+   from the head bend at its rim and their rounded top edges stay visible
+   through the glass, the same treatment the band's buttons carry (12l). */
+.has-liquid-lens #history-list li.group-head {
+  backdrop-filter: blur(12px) url(#liquid-lens);
+  -webkit-backdrop-filter: blur(12px) url(#liquid-lens);
+}
+
+/* The collapsed head absorbs the frost (user, 2026-12-08): a collapsed
+   group is just its head, so the head takes a slightly darker fill —
+   --_head-fill-collapsed, a vertical gradient from the deeper tint to
+   the base one — the frosted glass reading as depth.  The state is the
+   head's own class (user, 2026-12-10: the chevron is gone). */
+#history-list li.group-head.collapsed {
+  background: var(--_head-fill-collapsed);
+}
+
+/* The head of the group that holds the report on screen lights up too
+   (user, 2026-12-10): the open row's accent tint climbs into its group's
+   header, so the head says "the report on screen is here" even when the
+   row scrolled away or the group is folded.  Same recipe as the frozen
+   glass — the accent gradient over the head's own fill — plus the accent
+   hairline as an inset ring (no relief: the heads stack at the sticky
+   line).  After .collapsed on purpose: an open report lights its head
+   even when the group is folded. */
+#history-list li.group-head.group-active {
+  background: linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 12%, var(--_head-fill)),
+      color-mix(in srgb, var(--accent) 4%, var(--_head-fill)));
+  box-shadow: var(--_head-shadow),
+      inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, var(--panel));
 }
 
 /* The first group sits against the filter row — no line above it. */
 #history-list li.group-head:first-child {
   border-top: none;
+  margin-top: 0;
   padding-top: 4px;
 }
 
-/* The heads stacked under the topmost one are hidden by the scroll
-   handler (app.js syncStuckHeads, user 2026-12-05): only one head
-   shows at the top, so the stack never shows through the glass. */
-#history-list li.group-head.head-hidden {
-  visibility: hidden;
-}
+/* One head shows at the sticky line, by CSS alone (user, 2026-12-08):
+   every head carries the same height (.group-title reserves two lines),
+   the same sticky offset, the same z-index and an opaque fill, so the
+   incoming group's head paints exactly over the previous one at the line,
+   per frame, with no JS.  Do not give a head a variable height or a
+   different z-index: a taller head peeks out of the shorter one behind it
+   during a fling, and a JS scroll handler cannot fix the paint order —
+   macOS scrolls overflow on the compositor, so the handler always runs a
+   frame behind the paint (user, 2026-12-08). */
 
 #history-list li.group-head .group-count {
-  /* The title moved to var(--text) (user, 2026-12-04): the count stays quiet. */
+  /* The count moved to the meta row under the title (user, 2026-12-08,
+     "· 1 report"): it stays quiet. */
   font-weight: 500;
+  font-size: 11px;
   color: var(--muted);
 }
 
@@ -1878,6 +2207,7 @@ textarea:focus {
   text-transform: none;
   letter-spacing: normal;
   font-weight: 400;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -1891,6 +2221,124 @@ textarea:focus {
   cursor: pointer;
 }
 
+/* The whole head is a collapse toggle (user, 2026-12-08): clicking anywhere
+   on it folds/unfolds the group.  The chevron that used to sit here is gone
+   (user, 2026-12-10: "remove a seta dos cabeçalhos") — the head's own
+   .collapsed class carries the state (above), and app.js gives it
+   role=button + keyboard so it keeps the chevron's accessibility.  Only in
+   group mode (.group-toggleable, set by app.js) — the cursor says clickable. */
+#history-list li.group-head.group-toggleable {
+  cursor: pointer;
+}
+
+/* One-to-two-line titles (user, 2026-12-08): the head is taller now —
+   the title clamps to two lines, the source badge and the count sit on
+   their own line below (the user's layout: "[YouTube] · 1 report").
+   The title RESERVES two lines at every head (height below): every head
+   carries the same box, so when two heads overlap at the sticky line the
+   upper one covers the other exactly — no taller head peeks out during
+   a fast fling (user, 2026-12-08).  The full title lives on the head's
+   own title attribute (hover) and in the app.js cap for browsers without
+   line-clamp. */
+#history-list li.group-head .group-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  min-width: 0;
+  line-height: 1.35;
+  height: 2.7em;
+}
+
+/* The head's text column (user, 2026-12-08): the title on top, the meta
+   row (source badge + count) below — the edit checkbox stays centred
+   against the whole head (the li's align-items).  With the chevron gone
+   (user, 2026-12-10) the column starts at the head's own left padding. */
+#history-list li.group-head .group-head-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+/* The meta row: the source's badge and the count ("· 1 report" /
+   "· 2 reports", user 2026-12-08) — quiet, smaller than the title. */
+#history-list li.group-head .group-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The grouping rail (user, 2026-12-07) was removed again (user, 2026-12-08):
+   with the symmetric inset and the neutral tint the groups already read as
+   blocks, and the accent line only added a blue stroke down the list.  Two
+   consecutive grouped rows cancel the list's 2px gap (margin-top: -2px), so
+   the group's block stays continuous.  The rows narrow a few pixels (margin
+   left + right, user 2026-12-07): they start a touch right of the header,
+   the same gap they end with, and take a soft neutral tint — the user found
+   the accent-tinted bubble too heavy (2026-12-07), so it shares the head
+   band's grey family instead, a shade lighter. */
+#history-list li.grouped {
+  background: color-mix(in srgb, var(--border) 30%, transparent);
+  margin-left: 8px;
+  margin-right: 8px;
+  position: relative;
+}
+
+#history-list li.grouped + li.grouped {
+  margin-top: -2px;
+}
+
+/* The first row of a group touches its header (user, 2026-12-07): the
+   list's 2px gap is cancelled so head band and body read as one block. */
+#history-list li.group-head + li.grouped {
+  margin-top: -2px;
+}
+
+/* The last row of a group closes the bubble with rounded bottom corners
+   (user, 2026-12-07); the builder marks it with .group-last. */
+#history-list li.group-last {
+  border-bottom-left-radius: 8px;
+  border-bottom-right-radius: 8px;
+}
+
+/* The first row of a group reads as a drop growing out of the head
+   (user, 2026-12-08): reverse-rounded (concave) fillets at the two corners
+   where the row's sides meet the head's bottom edge.  Each fillet is an
+   8px square in the row's margin, painted with the row tint outside a
+   quarter-disc centred in the square's outer bottom corner — the classic
+   inverted corner (radial-gradient, hard stop).  Both squares sit in the
+   8px margins (-8px each side). */
+#history-list li.group-head + li.grouped::before,
+#history-list li.group-head + li.grouped::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 8px;
+  height: 8px;
+  pointer-events: none;
+}
+
+#history-list li.group-head + li.grouped::before {
+  left: -8px;
+  background: radial-gradient(circle at 0% 100%, transparent 8px, color-mix(in srgb, var(--border) 30%, transparent) 8px);
+}
+
+#history-list li.group-head + li.grouped::after {
+  right: -8px;
+  background: radial-gradient(circle at 100% 100%, transparent 8px, color-mix(in srgb, var(--border) 30%, transparent) 8px);
+}
+
+/* The row content sits a little right of the list's edge: nested under the
+   group's header.  The per-row rename pencil is a direct child button too —
+   excluded: under border-box its 22px width minus this padding leaves no
+   content box and hides the glyph (user, 2026-12-10). */
+#history-list li.grouped > button:not(.row-rename) {
+  padding-left: 24px;
+}
+
 /* Edit mode: checkboxes in the history list */
 #history-list li input[type="checkbox"] {
   margin-right: 8px;
@@ -1900,6 +2348,27 @@ textarea:focus {
 #history-list li.selected {
   background-color: var(--accent-soft);
 }
+
+/* The row of the stored report currently on screen (user, 2026-12-08):
+   a frozen sheet of glass — a vertical gradient (brighter at the top,
+   like light caught on ice), a faint specular line, a soft lift, and a
+   hairline in the accent so the eye finds it in the list.  It lasts
+   until another row is opened or the user starts a new run / chat /
+   rerun (app.js: activeStoredKey).  The fill is opaque so the rows
+   passing under the sticky heads never bleed through. */
+/* The rename pencil is a direct child button too — excluded: it keeps its
+   neutral border on the open row instead of taking the glass (user,
+   2026-12-10). */
+#history-list li.active-stored > button:not(.row-rename) {
+  background: linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 12%, var(--panel)),
+      color-mix(in srgb, var(--accent) 4%, var(--panel)));
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--panel));
+  box-shadow: var(--_head-relief);
+}
+/* Note: the hairline mixes with the opaque panel, not with transparent —
+   an alpha mix of the accent computed to an invisible alpha in the
+   embedded WebKit (user, 2026-12-08). */
 
 /* Edit mode: the row is a flex line — checkbox, content, per-row rename. */
 #history-list li.editing {
@@ -1917,10 +2386,14 @@ textarea:focus {
 }
 
 /* 1i (user, 2026-12-04): the rows of a group are sub-entries of the
-   header — in edit mode their checkboxes indent under the header's title
-   (the header's padding 16 + its checkbox 13 + the gap 8). */
+   header — in edit mode their checkboxes indent under the header's title.
+   The indent was 37px (the header's padding 16 + its checkbox 13 + the
+   gap 8); the user asked for less room (user, 2026-12-10), so the row's
+   checkbox column now aligns with the header's own checkbox at 16px —
+   the head and its rows share one checkbox line, and the content still
+   nests under the header's title via the button's padding-left. */
 #history-list li.editing.in-group input[type="checkbox"] {
-  margin-left: 37px;
+  margin-left: 16px;
 }
 
 #history-list li.editing > button:not(.row-rename) {
@@ -1928,21 +2401,40 @@ textarea:focus {
   min-width: 0;
 }
 
-/* Per-row rename: one entry at a time, edit mode only. */
+/* Per-row rename: one entry at a time, edit mode only.  The pencil is an
+   inline SVG (app.js, renamePencil — user, 2026-12-10): the ✎ glyph
+   rendered mirrored and off-centre in the embedded WebKit; the stroked
+   path centres by flexbox and looks the same everywhere, tip at the lower
+   left, so the old scaleX(-1) flip is gone.  margin-right keeps the
+   button off the gray group bubble's right edge (user, 2026-12-10). */
 #history-list li .row-rename {
   flex: 0 0 auto;
   width: 22px;
   height: 22px;
   margin-top: 11px;  /* centered on the row's title line (button border+padding 13px) */
+  margin-right: 6px;
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   transition: color var(--transition-fast), border-color var(--transition-fast);
+}
+
+#history-list li .row-rename svg {
+  display: block;
+  /* The pencil's paint lives here, not on the element — the same rule the
+     pace chart follows (colors come from the stylesheet).  currentColor
+     follows the button: --muted, --text on hover. */
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 #history-list li .row-rename:hover {
@@ -2178,6 +2670,20 @@ textarea:focus {
   box-shadow: var(--shadow-sm);
 }
 
+/* Shimmer on the tab being generated (the mockup's data-shimmer; user,
+   2026-12-11, step 6/8c): a 3px accent bar pulsing under the button. */
+.report-tab-btn[data-shimmer]::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 8px;
+  right: 8px;
+  height: 3px;
+  background: var(--accent);
+  border-radius: 1px;
+  animation: shimmer-pulse 2.5s ease-in-out infinite;
+}
+
 /* Unread indicator: small dot on the tab badge */
 .report-tab-btn .unread-dot {
   position: absolute;
@@ -2224,7 +2730,9 @@ textarea:focus {
   gap: 16px;
   align-items: flex-start;
   margin: 10px 0 6px;
-  max-width: var(--content-max);
+  /* No --content-max cap: the card fills the panel like the summary text, so
+     the info column has room and the translated title does not wrap early
+     (user, 2026-12-11). */
 }
 
 /* Thumbnail image: mockup .video-thumb (400x225, radius-lg 12px). */
@@ -2335,8 +2843,42 @@ textarea:focus {
   font-size: 14px;
 }
 
+/* The rhythm chart is a card like the dimensions (user, 2026-12-11: it sat
+   outside the analysis group and without a background colour): surface,
+   border, rounded corners — inside the group's slot or standing alone after
+   the "Analysis" heading. */
 #report-panels .pace {
   margin: 0 0 16px 0;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+/* Inside the group the chart's slot spans the row (the group is a grid) and
+   the card fills it — the grid gap spaces it, not a margin (the ID-level
+   rule above out-specifies a bare `.analysis .pace`). */
+.analysis .pace-slot {
+  grid-column: 1 / -1;
+}
+
+#report-panels .analysis .pace {
+  margin: 0;
+}
+
+/* Inside the Rhythm card the chart is part of the card (user, 2026-12-11:
+   "combinar ritmo e o gráfico"): the card already is a surface — no second
+   border/background, a top margin separates it from the chips. */
+#report-panels .dimension.rhythm .pace {
+  margin: 12px 0 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+
+/* An analysis without pace data keeps an empty slot: no phantom grid row. */
+.analysis .pace-slot:empty {
+  display: none;
 }
 
 /* ── Tab bar (matching mockup: gap 4px, 16px padding) ──────────────────────── */
@@ -2516,10 +3058,11 @@ textarea:focus {
   padding-top: 8px;
 }
 
-/* Source and model filters share one line, side by side (the global
-   width:100% on select would stack them). */
+/* Source, model and language filters share one line, side by side (the
+   global width:100% on select would stack them). */
 #history-filters #filter-source,
-#history-filters #filter-model {
+#history-filters #filter-model,
+#history-filters #filter-lang {
   flex: 1 1 0;
   width: auto;
   min-width: 0;
@@ -2548,6 +3091,18 @@ textarea:focus {
   color: var(--accent);
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+/* The edit toggle's pencil leads left-to-right like the app's reading
+   direction (user, 2026-12-10).  The flip must combine with .btn:active's
+   press (scale(0.98)): a bare :active would replace the flipped transform
+   while held, so the pressed state carries both. */
+#history-filters #history-edit {
+  transform: scaleX(-1);
+}
+
+#history-filters #history-edit:active {
+  transform: scaleX(-1) scale(0.98);
 }
 
 /* Clear filters reads as a link, not a button (user, 2026-12-03): accent
@@ -2584,7 +3139,9 @@ textarea:focus {
 
 .pace {
   margin: 0 0 16px 0;
-  max-width: var(--content-max);
+  /* No max-width cap (user, 2026-12-11): the chart is the analysis group's
+     section, a card like the dimensions — the 780px cap left the group's
+     right side empty on wide screens. */
 }
 
 .pace-chart {
@@ -2639,9 +3196,11 @@ textarea:focus {
 }
 
 .pace-scale {
+  /* 9h: the column is the positioning context — each label stands on the
+     height its value is at (see the spans below). */
+  position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   font-size: 11px;
   color: var(--muted);
   width: 44px;
@@ -2653,7 +3212,18 @@ textarea:focus {
   white-space: nowrap;
   line-height: 1;
   text-align: right;
+  /* 9h (8·F3, user): space-between hung the top label below the top line and
+     the bottom one above the bottom line ("mal posicionados").  Each span is
+     absolute, centred on the height of its value: max at 0, half at 50%
+     (the grid line), 0 at 100%. */
+  position: absolute;
+  right: 4px;
+  transform: translateY(-50%);
 }
+
+.pace-scale span:nth-child(1) { top: 0; }
+.pace-scale span:nth-child(2) { top: 50%; }
+.pace-scale span:nth-child(3) { top: 100%; }
 
 .pace-avg {
   position: absolute;
@@ -2672,6 +3242,9 @@ textarea:focus {
   font-variant-numeric: tabular-nums;
   padding-left: 44px;
   padding-right: 76px;
+  /* 9h: room for the bottom y label, which is centred on the chart's bottom
+     line and so overhangs it by half its height. */
+  margin-top: 6px;
 }
 
 .pace figcaption {
@@ -2899,10 +3472,13 @@ textarea:focus {
 
 /* User message: right-aligned, accent color background, sharp bottom-left
    corner.  Wider than the 85% soft cap: the blue bubbles should claim more
-   of the row (user, 2026-12-03). */
+   of the row (user, 2026-12-03).  The right margin keeps them clear of the
+   container's scrollbar (user, 2026-12-11: the bars were overlapping the
+   blue bubbles) — the bar floats over empty space, not over the bubble. */
 .chat-bubble.chat-user {
   align-self: flex-end;
   max-width: min(95%, 880px);
+  margin-right: 12px;
   background: var(--accent);
   color: #fff;
   border-radius: 12px 12px 6px 12px;
@@ -2961,6 +3537,7 @@ textarea:focus {
 
 @media (prefers-reduced-motion: reduce) {
   #report.busy::after,
+  .report-tab-btn[data-shimmer]::after,
   .typing-indicator::after,
   .pending-indicator[data-state="processing"],
   .pending-indicator[data-state="streaming"],
@@ -3156,18 +3733,19 @@ textarea:focus {
     overflow-y: auto;
   }
 
-  /* The sticky frosted band: the buttons, "Stored reports", the search and
-     the filters stay pinned while the list scrolls under the glass — the
-     rows blur through it as they pass (user, 2026-12-04).  The same recipe
-     as the group header: a 65% tint of the panel + backdrop blur.  Its
-     height is published by app.js as --sidebar-top-h so the group header
-     sticks below it, not behind it. */
+  /* The sticky band: the buttons, "Stored reports", the search and the
+     filters stay pinned while the list scrolls under it.  The band carries
+     an opaque tint of the panel plus a backdrop blur (user, 2026-12-08,
+     "só os cabeçalhos deveriam fluir aí"): the history rows no longer show
+     through the band's glass — the opaque tint hides them — while the
+     group heads the push-up shoves out slide visibly under it, as
+     diaphanous leftovers switching off beneath the controls. */
   .sidebar-top {
     position: sticky;
     top: 0;
     z-index: 2;
     padding: 16px 16px 12px;
-    background: color-mix(in srgb, var(--panel) 65%, transparent);
+    background: color-mix(in srgb, var(--panel) 88%, transparent);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
   }
@@ -3260,9 +3838,28 @@ textarea:focus {
     overflow: visible;
   }
 
-  /* Below the sticky band, not behind it (see .sidebar-top above). */
+  /* Below the sticky band, not behind it (see .sidebar-top above).  The
+     margin-top that airs the head in the list (8px) would leave a seam
+     between the band and the stuck head — rows showed through it as a
+     thin line of passing letters (user, 2026-12-08); stuck, the head
+     sits flush against the band. */
   #history-list li.group-head {
     top: var(--sidebar-top-h, 0px);
+    margin-top: 0;
+  }
+
+  /* A breath between groups (user, 2026-12-08): the gap lives below the
+     group's last row (and below a collapsed head, which is all a collapsed
+     group is), not above the head — the head's own margin-top would leave
+     the seam of passing rows above the stuck head (see above).  8px + the
+     list's 2px gap = the 10px the narrow layout gives with the head's
+     margin-top, so both layouts read the same. */
+  #history-list li.group-last {
+    margin-bottom: 8px;
+  }
+
+  #history-list li.group-head.collapsed {
+    margin-bottom: 8px;
   }
 
   #main-content {
@@ -3315,16 +3912,6 @@ textarea:focus {
     /* The composer row reaches the bottom of the screen: the panel's
        16px bottom padding would leave a strip below it. */
     padding: 0 16px 0;
-  }
-
-  /* A stored report's chat arrives as a .chat-bubbles block before the
-     shared #chat UI (renderReportTabs wraps it): natural height — no grow,
-     so it keeps its size when there is free space — and it shrinks +
-     scrolls before the composer row is affected (user, 2026-12-04). */
-  #chat-panel > .chat-bubbles {
-    flex: 0 1 auto;
-    min-height: 0;
-    overflow-y: auto;
   }
 
   /* The shared UI fills the rest, so the composer row (already
@@ -3407,6 +3994,16 @@ textarea:focus {
   .column .sidebar-content {
     opacity: 0;
     visibility: hidden;
+  }
+
+  /* The expanded overlay fills the frame (user, 2026-12-08): .sidebar-content
+     must stretch to the column's height and scroll inside it, like the
+     desktop layout does — without it the column measured its content and the
+     list ended at its base max-height, leaving blank space below. */
+  .column.expanded .sidebar-content {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   .column.expanded {

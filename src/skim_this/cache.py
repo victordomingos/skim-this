@@ -3,10 +3,11 @@ or to the LLM.
 
 Two folders, chosen per operating system:
 
-- the *cache* folder holds this module's SQLite database (``YoutubeCache``):
-  YouTube metadata and transcripts for videos already processed;
-- the *data* folder is for persistent, user-meaningful files (reports /
-  history) in a later step.
+- the *data* folder holds the one database (``storage.STORE_FILE``) where
+  this module's tables (``YoutubeCache``: YouTube metadata and transcripts
+  for videos already processed) and the report history live;
+- the *cache* folder is now used only for thumbnails and, once, as the
+  migration source of the legacy ``youtube.sqlite`` (``storage.ensure_migrated``).
 
 ``default_cache_dir`` and ``default_data_dir`` are pure functions: the
 platform string, the environment mapping and the home folder all come in as
@@ -36,6 +37,11 @@ from pathlib import Path
 
 from . import youtube
 from .models import Chapter, Transcript, TranscriptLine, Content
+from .storage import (
+    SCHEMA_TRANSCRIPTS as _SCHEMA_TRANSCRIPTS,
+    SCHEMA_VERSION,
+    SCHEMA_VIDEOS as _SCHEMA_VIDEOS,
+)
 from .youtube import NoTranscriptError
 
 APP_NAME = "skim-this"
@@ -43,31 +49,13 @@ APP_NAME = "skim-this"
 #: Metadata is kept for 7 days (in seconds); transcripts are kept forever.
 METADATA_MAX_AGE = 7 * 24 * 3600.0
 
-#: The name of the YouTube cache file inside the cache folder.
+#: The name of the legacy YouTube cache file (the migration source only;
+#: the tables now live in ``storage.STORE_FILE`` in the data folder).
 YOUTUBE_FILE = "youtube.sqlite"
-
-SCHEMA_VERSION = 1
 
 #: Seconds to wait for other writers instead of failing (one connection
 #: per operation, so the object can be shared by threads).
 _BUSY_TIMEOUT = 5.0
-
-_SCHEMA_VIDEOS = """
-CREATE TABLE IF NOT EXISTS videos (
-    video_id  TEXT PRIMARY KEY,
-    stored_at REAL NOT NULL,
-    data      TEXT NOT NULL
-)"""
-
-_SCHEMA_TRANSCRIPTS = """
-CREATE TABLE IF NOT EXISTS transcripts (
-    video_id  TEXT NOT NULL,
-    lang      TEXT NOT NULL,
-    stored_at REAL NOT NULL,
-    kind      TEXT NOT NULL,
-    data      TEXT NOT NULL,
-    PRIMARY KEY (video_id, lang)
-)"""
 
 
 # ── 1. Per-OS folders ─────────────────────────────────────────────────────────

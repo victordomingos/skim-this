@@ -223,6 +223,7 @@
       stage: null,        // the last stage_start: {stage, index, total, question}
       terminal: null,     // {type: done|error|cancelled, ...}
       report: null,       // the done report
+      reportLang: null,   // the done event's language code (5d: analysis UI strings)
       chatMessages: [],   // [{role: "user"|"assistant", text}] chat bubbles
       chatActive: false,  // true while a chat job is running
     };
@@ -293,6 +294,7 @@
           ...state,
           terminal: { type: "done", model: event.model, cancelled: event.cancelled === true },
           report: event.report,
+          reportLang: event.lang || null,  // 5d: keys the analysis UI dictionary
           content: mergedContent,
           pace: event.pace ?? null,
           chatMessages: [],  // clear interim messages; reportSections reads from report
@@ -471,15 +473,43 @@
     return out;
   }
 
-  function chaptersHeading(chapters) {
-    const allDetected = chapters.length > 0 && chapters.every((c) => c.source === "detected");
-    return allDetected ? "Sections (detected)" : "Chapters";
+  function allDetected(chapters) {
+    return chapters.length > 0 && chapters.every((c) => c.source === "detected");
   }
 
-  function chapterBlocks(chapters) {
+  function chaptersHeading(chapters) {
+    return allDetected(chapters) ? "Sections (detected)" : "Chapters";
+  }
+
+  // 2026-12-12: when the sections are detected rather than the video's own
+  // chapters, the chapters tab carries this notice on top (user request):
+  // the titles come from the model, not from the publisher.  The heading
+  // "Sections (detected)" lives in #result (hidden at the terminal), so the
+  // tab needs its own banner — app.js routes this kind into the tab.
+  const DETECTED_NOTICE =
+    "These sections were detected from the transcript — the video has no " +
+    "chapter markers of its own.";
+
+  function detectedNotice(chapters) {
+    return allDetected(chapters) ? { kind: "chapter-notice", text: DETECTED_NOTICE } : null;
+  }
+
+  function chapterBlocks(chapters, content) {
     const out = [];
+    const vid = content && content.video_id ? content.video_id : "";
     for (const c of chapters) {
-      out.push(block("chapter", `${formatTime(c.start)} ${c.title}`, c.url));
+      // 9a: the title links to the timestamp, like the CLI's Line.link.  The
+      // url is built here when the report carries none (stored reports do
+      // not), so links and thumbnails work everywhere.
+      const url = (typeof c.url === "string" && c.url)
+        || (vid ? "https://www.youtube.com/watch?v=" + vid
+                 + "&t=" + Math.max(0, Math.floor(c.start)) + "s" : null);
+      const b = block("chapter", `${formatTime(c.start)} ${c.translated_title || c.title}`, url);
+      // 9g: the duration beside the title, as the CLI; 6c: a translated
+      // title carries the original as a subtle line.
+      b.dur = formatLength(c.end - c.start);
+      if (c.translated_title) b.original = c.title;
+      out.push(b);
       if (c.summary) out.push({ kind: "text", text: String(c.summary) });
     }
     return out;
@@ -536,7 +566,9 @@
 
     if (state.chapters && state.chapters.length) {
       out.push({ kind: "heading", text: chaptersHeading(state.chapters) });
-      out.push(...chapterBlocks(state.chapters));
+      const notice = detectedNotice(state.chapters);
+      if (notice) out.push(notice);
+      out.push(...chapterBlocks(state.chapters, state.content));
     }
     if (state.questions.length) {
       // When chapters haven't arrived yet and we're past the question
@@ -565,13 +597,471 @@
     return out;
   }
 
+  // 5d — the analysis UI strings, per report language (the plan's dictionary;
+  // EN is the fallback).  The enum words themselves come localized from the
+  // LLM (the *_label / label_display fields of the analysis JSON); this covers
+  // the structure around them — the card names, the scales' fixed labels, the
+  // units and the pace chart's texts.  A language without an entry falls back
+  // to EN (the LLM labels still localize the values).  The EN strings are the
+  // ones that were hardcoded here before 5d — byte-identical.
+  const ANALYSIS_UI = {
+    en: {
+      sentiment: "Sentiment", tone: "Tone", rhythm: "Pacing",
+      structure: "Structure", clarity: "Clarity",
+      notAvailable: "Not available.",
+      elaborate: {
+        sentiment: [
+          "Why does this video come across with that overall sentiment — what in the content drives it?",
+          "What makes the video feel positive, negative or mixed to you? Point to moments or choices that create it.",
+          "How would you describe the emotional feel of this video, and what in it creates that feeling?",
+        ],
+        tone: [
+          "Why does the video's tone land the way it does — which choices make it feel formal, casual or in between?",
+          "What gives the video its tone: the word choice, the register, or the way the presenter addresses the audience?",
+          "How formal or informal does the video feel, and what makes it feel that way?",
+        ],
+        rhythm: [
+          "How would you describe the pacing of the speech in this video — fast, measured or varied — and what creates that feel?",
+          "What shapes the pacing of this video: how fast the presenter speaks, the pauses, and the rhetorical devices used?",
+          "Is the speaking pace of this video steady or variable? Mention the pauses, repetitions or questions that shape it.",
+        ],
+        structure: [
+          "What is the overall structure of this video — what moves does it follow, and does the ending deliver on the plan?",
+          "Outline the plan of this video: where does it start, what does it build up to, and how does it close?",
+          "How is this video put together — and does it stick to its own plan until the end?",
+        ],
+        clarity: [
+          "How clear and well formed is the speech in this video — which habits make it clear or hard to follow?",
+          "Would a newcomer follow this video easily? What makes the sentences land clearly, or not?",
+          "How well does the presenter put things into words — sentence structure, examples, explanations?",
+        ],
+      },
+      confidence: "confidence",
+      wpm: "{n} wpm",
+      avgWpm: "avg {n} wpm",
+      paceTitle: "Speaking pace \u00b7 average {n} words per minute",
+      paceFact: "The pace chart shows about {n} words per minute overall.",
+      deviceQuestion: "What is \"{chip}\"? Describe it in one sentence, then give one or two examples of it in the video.",
+      paceNote: "Timeline of the video: one bar every {w} s, as tall as the words per minute " +
+        "spoken in it (highest {h}). Dotted line: the average. Dashed lines: chapters. Solid line: " +
+        "the moving average (each bar with the two on each side).",
+      formalityName: "Formality",
+      steps: ["very casual", "casual", "neutral", "formal", "academic"],
+      ends: ["\u22121 negative", "0 neutral", "+1 positive"],
+    },
+    pt: {
+      sentiment: "Sentimento", tone: "Tom", rhythm: "Ritmo",
+      structure: "Estrutura", clarity: "Clareza",
+      notAvailable: "Não disponível.",
+      elaborate: {
+        sentiment: [
+          "Porque é que este vídeo transmite esse sentimento geral — o que no conteúdo o provoca?",
+          "O que faz o vídeo parecer positivo, negativo ou misto? Aponta momentos ou escolhas que o criam.",
+          "Como descreverias a sensação emocional deste vídeo, e o que a produz nele?",
+        ],
+        tone: [
+          "Porque é que o tom do vídeo assenta como assenta — que escolhas o fazem parecer formal, informal ou intermédio?",
+          "O que dá ao vídeo o seu tom: a escolha de palavras, o registo ou a forma como o apresentador fala com o público?",
+          "O vídeo parece formal ou informal? O que o faz parecer assim?",
+        ],
+        rhythm: [
+          "Como descreverias o ritmo da fala neste vídeo — rápido, compassado ou variado — e o que produz essa sensação?",
+          "De que é feito o ritmo do vídeo: velocidade da fala, pausas e recursos retóricos usados?",
+          "O ritmo da fala é constante ou variável? Refere pausas, repetições ou perguntas que o moldam.",
+        ],
+        structure: [
+          "Qual é a estrutura geral deste vídeo — que movimentos segue, e o fecho cumpre o plano?",
+          "Esboça o plano deste vídeo: onde começa, para que constrói e como fecha?",
+          "Como este vídeo está montado — e chega ao fim dentro do próprio plano?",
+        ],
+        clarity: [
+          "Quão clara e bem formada é a fala neste vídeo — que hábitos a tornam clara ou difícil de seguir?",
+          "Um principiante seguiria este vídeo com facilidade? O que faz as frases assentarem com clareza, ou não?",
+          "Quão bem o apresentador coloca as palavras — estrutura das frases, exemplos, explicações?",
+        ],
+      },
+      confidence: "confiança",
+      wpm: "{n} ppm",
+      avgWpm: "média {n} ppm",
+      paceTitle: "Ritmo de fala \u00b7 média {n} palavras por minuto",
+      paceFact: "O gráfico de ritmo mostra cerca de {n} palavras por minuto no total.",
+      deviceQuestion: "O que é \"{chip}\"? Descreve-o numa frase e dá um ou dois exemplos dele no vídeo.",
+      paceNote: "Linha temporal do vídeo: uma barra a cada {w} s, tão alta como as palavras por " +
+        "minuto faladas nela (máximo {h}). Linha pontilhada: a média. Linhas tracejadas: capítulos. " +
+        "Linha contínua: a média móvel (cada barra com as duas de cada lado).",
+      formalityName: "Formalidade",
+      steps: ["muito informal", "informal", "neutro", "formal", "académico"],
+      ends: ["\u22121 negativo", "0 neutro", "+1 positivo"],
+    },
+    es: {
+      sentiment: "Sentimiento", tone: "Tono", rhythm: "Ritmo",
+      structure: "Estructura", clarity: "Claridad",
+      notAvailable: "No disponible.",
+      elaborate: {
+        sentiment: [
+          "¿Por qué este vídeo transmite ese sentimiento general — qué hay en el contenido que lo provoca?",
+          "¿Qué hace que el vídeo se sienta positivo, negativo o mixto? Señala momentos o decisiones que lo crean.",
+          "¿Cómo describirías la sensación emocional de este vídeo y qué la produce?",
+        ],
+        tone: [
+          "¿Por qué el tono del vídeo queda como queda — qué decisiones lo hacen formal, informal o intermedio?",
+          "¿Qué le da al vídeo su tono: la elección de palabras, el registro o cómo se dirige el presentador al público?",
+          "¿El vídeo suena formal o informal? ¿Qué lo hace sonar así?",
+        ],
+        rhythm: [
+          "¿Cómo describirías el ritmo del habla en este vídeo — rápido, pausado o variado — y qué produce esa sensación?",
+          "¿De qué está hecho el ritmo del vídeo: velocidad del habla, pausas y recursos retóricos empleados?",
+          "¿El ritmo del habla es constante o variable? Menciona pausas, repeticiones o preguntas que lo moldean.",
+        ],
+        structure: [
+          "¿Cuál es la estructura general de este vídeo — qué movimientos sigue y el cierre cumple el plan?",
+          "Esboza el plan de este vídeo: dónde empieza, hacia qué construye y cómo cierra?",
+          "¿Cómo está montado este vídeo — y llega al final dentro de su propio plan?",
+        ],
+        clarity: [
+          "¿Qué tan clara y bien formada es la habla en este vídeo — qué hábitos la hacen clara o difícil de seguir?",
+          "¿Seguiría un principiante este vídeo con facilidad? ¿Qué hace que las frases aterricen con claridad, o no?",
+          "¿Qué tan bien pone el presentador las palabras — estructura de frases, ejemplos, explicaciones?",
+        ],
+      },
+      confidence: "confianza",
+      wpm: "{n} ppm",
+      avgWpm: "media {n} ppm",
+      paceTitle: "Ritmo del habla \u00b7 media {n} palabras por minuto",
+      paceFact: "El gráfico de ritmo muestra unas {n} palabras por minuto en total.",
+      deviceQuestion: "¿Qué es \"{chip}\"? Descríbelo en una frase y da uno o dos ejemplos de él en el vídeo.",
+      paceNote: "Cronología del vídeo: una barra cada {w} s, tan alta como las palabras por minuto " +
+        "habladas en ella (máximo {h}). Línea de puntos: la media. Líneas discontínues: capítulos. " +
+        "Línea continua: la media móvil (cada barra con las dos de cada lado).",
+      formalityName: "Formalidad",
+      steps: ["muy informal", "informal", "neutral", "formal", "académico"],
+      ends: ["\u22121 negativo", "0 neutral", "+1 positivo"],
+    },
+    fr: {
+      sentiment: "Sentiment", tone: "Ton", rhythm: "Rythme",
+      structure: "Structure", clarity: "Clarté",
+      notAvailable: "Non disponible.",
+      elaborate: {
+        sentiment: [
+          "Pourquoi cette vidéo dégage-t-elle ce sentiment général — qu'est-ce qui le provoque dans le contenu ?",
+          "Qu'est-ce qui fait que la vidéo paraît positive, négative ou mixte ? Cite des moments ou des choix qui le créent.",
+          "Comment décrirais-tu la sensation émotionnelle de cette vidéo, et qu'est-ce qui la produit ?",
+        ],
+        tone: [
+          "Pourquoi le ton de la vidéo est-il tel qu'il est — quels choix le rendent formel, familier ou intermédiaire ?",
+          "Qu'est-ce qui donne son ton à la vidéo : le choix des mots, le registre ou la façon dont le présentateur s'adresse au public ?",
+          "La vidéo semble-t-elle formelle ou familière ? Qu'est-ce qui la fait paraître ainsi ?",
+        ],
+        rhythm: [
+          "Comment décrirais-tu le rythme de la parole dans cette vidéo — rapide, posé ou varié — et qu'est-ce qui produit cette impression ?",
+          "De quoi est fait le rythme de la vidéo : vitesse de la parole, pauses et procédés rhétoriques employés ?",
+          "Le rythme de la parole est-il constant ou variable ? Cite les pauses, répétitions ou questions qui le façonnent.",
+        ],
+        structure: [
+          "Quelle est la structure générale de cette vidéo — quels mouvements suit-elle, et la fin tient-elle le plan ?",
+          "Esquisse le plan de cette vidéo : où commence-t-elle, vers quoi construit-elle, et comment se termine-t-elle ?",
+          "Comment cette vidéo est-elle montée — et arrive-t-elle au bout de son propre plan ?",
+        ],
+        clarity: [
+          "Quelle est la clarté et la correction de la parole dans cette vidéo — quelles habitudes la rendent claire ou difficile à suivre ?",
+          "Un débutant suivrait-il cette vidéo facilement ? Qu'est-ce qui fait que les phrases tombent clair, ou pas ?",
+          "Dans quelle mesure le présentateur met-il bien les mots — structure des phrases, exemples, explications ?",
+        ],
+      },
+      confidence: "confiance",
+      wpm: "{n} ppm",
+      avgWpm: "moy. {n} ppm",
+      paceTitle: "Débit de parole \u00b7 moyenne {n} mots par minute",
+      paceFact: "Le graphique de rythme indique environ {n} mots par minute au total.",
+      deviceQuestion: "Qu'est-ce que « {chip} » ? Décris-le en une phrase, puis donne un ou deux exemples dans la vidéo.",
+      paceNote: "Chronologie de la vidéo : une barre tous les {w} s, aussi haute que les mots par " +
+        "minute prononcés (max. {h}). Ligne pointillée : la moyenne. Lignes tiretées : chapitres. " +
+        "Ligne pleine : la moyenne mobile (chaque barre avec les deux de chaque côté).",
+      formalityName: "Formalité",
+      steps: ["très familier", "familier", "neutre", "formel", "académique"],
+      ends: ["\u22121 négatif", "0 neutre", "+1 positif"],
+    },
+    de: {
+      sentiment: "Stimmung", tone: "Ton", rhythm: "Rhythmus",
+      structure: "Struktur", clarity: "Klarheit",
+      notAvailable: "Nicht verfügbar.",
+      elaborate: {
+        sentiment: [
+          "Warum vermittelt dieses Video dieses Gesamtgefühl — was im Inhalt verursacht es?",
+          "Was lässt das Video positiv, negativ oder gemischt wirken? Nenne Momente oder Entscheidungen, die es erzeugen.",
+          "Wie würdest du die emotionale Ausstrahlung dieses Videos beschreiben, und was erzeugt sie?",
+        ],
+        tone: [
+          "Warum klingt der Ton des Videos, wie er klingt — welche Entscheidungen lassen es formell, locker oder dazwischen wirken?",
+          "Was gibt dem Video seinen Ton: die Wortwahl, der Register oder die Art, wie der Moderator das Publikum anspricht?",
+          "Wirkt das Video formell oder locker? Was lässt es so wirken?",
+        ],
+        rhythm: [
+          "Wie würdest du das Sprechtempo in diesem Video beschreiben — schnell, gemessen oder wechselhaft — und was erzeugt diesen Eindruck?",
+          "Woraus besteht der Rhythmus des Videos: Sprechtempo, Pausen und rhetorische Mittel?",
+          "Ist das Sprechtempo gleichmäßig oder wechselhaft? Nenne Pausen, Wiederholungen oder Fragen, die es prägen.",
+        ],
+        structure: [
+          "Wie ist die Gesamtstruktur dieses Videos — welchen Bewegungen folgt es, und hält das Ende den Plan ein?",
+          "Skizziere den Plan dieses Videos: Woran setzt es an, wozu baut es auf, und wie schließt es?",
+          "Wie ist dieses Video aufgebaut — und kommt es am Ende innerhalb des eigenen Plans an?",
+        ],
+        clarity: [
+          "Wie klar und gut gebaut sind die Sätze in diesem Video — welche Gewohnheiten machen sie klar oder schwer nachvollziehbar?",
+          "Würde ein Anfänger diesem Video folgen? Was lässt die Sätze klar landen, oder was nicht?",
+          "Wie gut bringt der Moderator die Wörter unter — Satzbau, Beispiele, Erklärungen?",
+        ],
+      },
+      confidence: "Konfidenz",
+      wpm: "{n} WPM",
+      avgWpm: "Ø {n} WPM",
+      paceTitle: "Sprechtempo \u00b7 Durchschnitt {n} Wörter pro Minute",
+      paceFact: "Das Rhythmusdiagramm zeigt etwa {n} Wörter pro Minute insgesamt.",
+      deviceQuestion: "Was ist „{chip}\"? Beschreibe es in einem Satz und gib ein bis zwei Beispiele dafür im Video.",
+      paceNote: "Zeitleiste des Videos: ein Balken alle {w} s, so hoch wie die darin gesprochenen " +
+        "Wörter pro Minute (Höchstwert {h}). Gepunktete Linie: der Durchschnitt. Gestrichelte Linien: " +
+        "Kapitel. Durchgezogene Linie: der gleitende Durchschnitt (jeder Balken mit den zwei zu " +
+        "jeder Seite).",
+      formalityName: "Formalität",
+      steps: ["sehr locker", "locker", "neutral", "formell", "akademisch"],
+      ends: ["\u22121 negativ", "0 neutral", "+1 positiv"],
+    },
+    it: {
+      sentiment: "Sentimento", tone: "Tono", rhythm: "Ritmo",
+      structure: "Struttura", clarity: "Chiarezza",
+      notAvailable: "Non disponibile.",
+      elaborate: {
+        sentiment: [
+          "Perché questo video trasmette quel sentimento generale — cosa nel contenuto lo provoca?",
+          "Che cosa fa sentire il video positivo, negativo o misto? Indica momenti o scelte che lo creano.",
+          "Come descriveresti la sensazione emotiva di questo video, e che cosa la produce?",
+        ],
+        tone: [
+          "Perché il tono del video è come è — quali scelte lo rendono formale, informale o intermedio?",
+          "Che cosa dà al video il suo tono: la scelta delle parole, il registro o il modo in cui il presentatore si rivolge al pubblico?",
+          "Il video sembra formale o informale? Che cosa lo fa sembrare così?",
+        ],
+        rhythm: [
+          "Come descriveresti il ritmo del discorso in questo video — rapido, misurato o variato — e che cosa produce quella sensazione?",
+          "Di che cosa è fatto il ritmo del video: velocità del discorso, pause e strumenti retorici usati?",
+          "Il ritmo del discorso è costante o variabile? Cita pause, ripetizioni o domande che lo plasmano.",
+        ],
+        structure: [
+          "Qual è la struttura generale di questo video — quali movimenti segue, e il finale mantiene il piano?",
+          "Sbozza il piano di questo video: dove parte, verso cosa costruisce e come chiude?",
+          "Come è montato questo video — e arriva in fondo dentro il proprio piano?",
+        ],
+        clarity: [
+          "Quanto è chiara e ben formata la parlata in questo video — quali abitudini la rendono chiara o difficile da seguire?",
+          "Un principiante seguirebbe questo video con facilità? Che cosa fa landare le frasi con chiarezza, o no?",
+          "Quanto bene il presentatore mette in parole le cose — struttura delle frasi, esempi, spiegazioni?",
+        ],
+      },
+      confidence: "confidenza",
+      wpm: "{n} ppm",
+      avgWpm: "media {n} ppm",
+      paceTitle: "Velocità del discorso \u00b7 media {n} parole al minuto",
+      paceFact: "Il grafico del ritmo mostra circa {n} parole al minuto nel complesso.",
+      deviceQuestion: "Cos'è « {chip} »? Descrivilo in una frase, poi dai uno o due esempi nel video.",
+      paceNote: "Cronologia del video: una barra ogni {w} s, alta quanto le parole per minuto " +
+        "pronunciate in essa (massimo {h}). Linea punteggiata: la media. Linee tratteggiate: " +
+        "capitoli. Linea continua: la media mobile (ogni barra con le due su ogni lato).",
+      formalityName: "Formalità",
+      steps: ["molto informale", "informale", "neutro", "formale", "accademico"],
+      ends: ["\u22121 negativo", "0 neutro", "+1 positivo"],
+    },
+    nl: {
+      sentiment: "Sentiment", tone: "Toon", rhythm: "Ritme",
+      structure: "Structuur", clarity: "Duidelijkheid",
+      notAvailable: "Niet beschikbaar.",
+      elaborate: {
+        sentiment: [
+          "Waarom straalt deze video dat algemene sentiment uit — wat in de inhoud veroorzaakt het?",
+          "Wat maakt dat de video positief, negatief of gemengd aanvoelt? Noem momenten of keuzes die het creëren.",
+          "Hoe zou je de emotionele uitstraling van deze video beschrijven, en wat veroorzaakt die?",
+        ],
+        tone: [
+          "Waarom klinkt de toon van de video zoals hij klinkt — welke keuzes maken hem formeel, informeel of ergens tussenin?",
+          "Wat geeft de video zijn toon: de woordkeuze, het register of hoe de presentator het publiek aanspreekt?",
+          "Komt de video formeel of informeel over? Wat laat hem zo overkomen?",
+        ],
+        rhythm: [
+          "Hoe zou je het spreektempo in deze video beschrijven — snel, matig of wisselend — en wat geeft die indruk?",
+          "Waar bestaat het ritme van de video uit: spreektempo, pauzes en retorische middelen?",
+          "Is het spreektempo constant of wisselend? Noem pauzes, herhalingen of vragen die het vormgeven.",
+        ],
+        structure: [
+          "Wat is de algemene structuur van deze video — welke bewegingen volgt het, en komt het einde de planning na?",
+          "Schets het plan van deze video: waar begint het, waar bouwt het op, en hoe sluit het af?",
+          "Hoe is deze video in elkaar gezet — en komt het aan het eind binnen het eigen plan?",
+        ],
+        clarity: [
+          "Hoe duidelijk en goed gevormd is de taal in deze video — welke gewoonten maken het duidelijk of moeilijk te volgen?",
+          "Zou een beginner deze video makkelijk volgen? Wat laat de zinnen duidelijk landen, of niet?",
+          "Hoe goed brengt de presentator de woorden onder — zinsbouw, voorbeelden, uitleg?",
+        ],
+      },
+      confidence: "betrouwbaarheid",
+      wpm: "{n} wpm",
+      avgWpm: "gem. {n} wpm",
+      paceTitle: "Spreeksnelheid \u00b7 gemiddeld {n} woorden per minuut",
+      paceFact: "Het ritmegrafiek toont ongeveer {n} woorden per minuut in totaal.",
+      deviceQuestion: "Wat is \"{chip}\"? Beschrijf het in één zin en geef er daarna een of twee voorbeelden van in de video.",
+      paceNote: "Tijdlijn van de video: één balk elke {w} s, even hoog als de woorden per minuut " +
+        "die erin worden gesproken (hoogste {h}). Stippellijn: het gemiddelde. Streepjes: " +
+        "hoofdstukken. Doorgetrokken lijn: het voortschrijdend gemiddelde (elke balk met de twee " +
+        "aan weerszijden).",
+      formalityName: "Formaliteit",
+      steps: ["zeer informeel", "informeel", "neutraal", "formeel", "academisch"],
+      ends: ["\u22121 negatief", "0 neutraal", "+1 positief"],
+    },
+    ca: {
+      sentiment: "Sentiment", tone: "To", rhythm: "Ritme",
+      structure: "Estructura", clarity: "Claredat",
+      notAvailable: "No disponible.",
+      elaborate: {
+        sentiment: [
+          "Per què aquest vídeo transmet aquest sentiment general — què al contingut el provoca?",
+          "Què fa que el vídeo sembli positiu, negatiu o mixt? Assenyala moments o decisions que el creen.",
+          "Com descriuries la sensació emocional d'aquest vídeo, i què la produeix?",
+        ],
+        tone: [
+          "Per què el to del vídeo queda com queda — quines decisions el fan formal, informal o intermig?",
+          "Què dóna al vídeo el seu to: l'elecció de paraules, el registre o com s'adreça el presentador al públic?",
+          "El vídeo sembla formal o informal? Què el fa semblar així?",
+        ],
+        rhythm: [
+          "Com descriuries el ritme del discurs en aquest vídeo — ràpid, pausat o variat — i què produeix aquella sensació?",
+          "De què està fet el ritme del vídeo: velocitat del discurs, pauses i recursos retòrics emprats?",
+          "El ritme del discurs és constant o variable? Esmenta pauses, repeticions o preguntes que el modelen.",
+        ],
+        structure: [
+          "Quina és l'estructura general d'aquest vídeo — quins moviments segueix, i el tancament compleix el pla?",
+          "Esbossa el pla d'aquest vídeo: on comença, cap al què construeix i com tanca?",
+          "Com està muntat aquest vídeo — i arriba al final dins del propi pla?",
+        ],
+        clarity: [
+          "Quant de clar i ben format és el discurs d'aquest vídeo — quins hàbits el fan clar o difícil de seguir?",
+          "Un principiant seguiria aquest vídeo amb facilitat? Què fa que les frases aterrin amb claredat, o no?",
+          "Quant de bé el presentador posa les paraules — estructura de les frases, exemples, explicacions?",
+        ],
+      },
+      confidence: "confiança",
+      wpm: "{n} ppm",
+      avgWpm: "mitjana {n} ppm",
+      paceTitle: "Ritme del discurs \u00b7 mitjana {n} paraules per minut",
+      paceFact: "El gràfic de ritme mostra unes {n} paraules per minut en total.",
+      deviceQuestion: "Què és \"{chip}\"? Descriu-ho en una frase i dona un o dos exemples seu al vídeo.",
+      paceNote: "Cronologia del vídeo: una barra cada {w} s, alta com les paraules per minut que " +
+        "s'hi parlen (màxim {h}). Línia de punts: la mitjana. Lignes discontínues: capítols. " +
+        "Línia contínua: la mitjana mòbil (cada barra amb les dues de cada costat).",
+      formalityName: "Formalitat",
+      steps: ["molt informal", "informal", "neutral", "formal", "acadèmic"],
+      ends: ["\u22121 negatiu", "0 neutral", "+1 positiu"],
+    },
+    gl: {
+      sentiment: "Sentimento", tone: "Tón", rhythm: "Ritmo",
+      structure: "Estructura", clarity: "Clareza",
+      notAvailable: "Non dispoñible.",
+      elaborate: {
+        sentiment: [
+          "Por que este vídeo transmite ese sentimento xeral — que no contido o provoca?",
+          "Que fai que o vídeo pareza positivo, negativo ou misto? Apunta momentos ou eleccións que o crean.",
+          "Como describirías a sensación emocional deste vídeo, e que a produce?",
+        ],
+        tone: [
+          "Por que o ton do vídeo queda como queda — que decisións o fan formal, informal ou intermedio?",
+          "Que dá ao vídeo o seu ton: a elección de palabras, o rexistro ou como o presentador se dirixe ao público?",
+          "O vídeo parece formal ou informal? Que o fai parecer así?",
+        ],
+        rhythm: [
+          "Como describirías o ritmo da fala neste vídeo — rápido, compassado ou variado — e que produce esa sensación?",
+          "De que está feito o ritmo do vídeo: velocidade da fala, pausas e recursos retóricos empregados?",
+          "O ritmo da fala é constante ou variable? Menciona pausas, repeticións ou preguntas que o moldan.",
+        ],
+        structure: [
+          "Cal é a estrutura xeral deste vídeo — que movementos segue, e o peche cumpre o plan?",
+          "Esboza o plan deste vídeo: onde comeza, cara a que constrúe e como pecha?",
+          "Como está montado este vídeo — e chega ao final dentro do propio plan?",
+        ],
+        clarity: [
+          "Que tan clara e ben formada é a fala neste vídeo — que hábitos a fan clara ou difícil de seguir?",
+          "Seguiría un principiante este vídeo con facilidade? Que fai que as frases aterren con claridade, ou non?",
+          "Que tan ben poe o presentador as palabras — estrutura das frases, exemplos, explicacións?",
+        ],
+      },
+      confidence: "confianza",
+      wpm: "{n} ppm",
+      avgWpm: "media {n} ppm",
+      paceTitle: "Ritmo da fala \u00b7 media {n} palabras por minuto",
+      paceFact: "O gráfico de ritmo mostra arredor de {n} palabras por minuto no total.",
+      deviceQuestion: "Que é \"{chip}\"? Descrbeo nunha frase e dá un ou dous exemplos seus no vídeo.",
+      paceNote: "Cronoloxía do vídeo: unha barra cada {w} s, alta como as palabras por minuto " +
+        "faladas nela (máximo {h}). Liña de puntos: a media. Liñas discontínuas: capítulos. " +
+        "Liña continua: a media móbil (cada barra coas dúas de cada lado).",
+      formalityName: "Formalidade",
+      steps: ["moito informal", "informal", "neutral", "formal", "académico"],
+      ends: ["\u22121 negativo", "0 neutral", "+1 positivo"],
+    },
+  };
+
+  // The dictionary entry for a language code: "pt-br" → "pt" → EN.
+  function analysisUi(code) {
+    if (!code) return ANALYSIS_UI.en;
+    const c = String(code).toLowerCase().replace("_", "-");
+    return ANALYSIS_UI[c] || ANALYSIS_UI[c.split("-")[0]] || ANALYSIS_UI.en;
+  }
+
+  // "{n}"-style placeholders: fillTpl(t.wpm, {n: 150}) → "150 wpm".
+  function fillTpl(tpl, map) {
+    return String(tpl).replace(/\{(\w+)\}/g, (m, k) =>
+      Object.prototype.hasOwnProperty.call(map, k) ? String(map[k]) : m);
+  }
+
+  // The follow-up question a dimension card pre-fills the chat with (user,
+  // 2026-12-11: "Can you elaborate on the Rhythm?" made the model answer that
+  // the video never mentions "Rhythm" — the variants name the concept now,
+  // e.g. the pacing of the speech — and asking the same sentence every time
+  // reads robotic, so each dimension carries three variants per language and
+  // one is drawn at random).  "" when the key is unknown: app.js falls back.
+  function elaborateQuestion(key, lang) {
+    const list = analysisUi(lang).elaborate[key];
+    if (!list || !list.length) return "";
+    return list[Math.floor(Math.random() * list.length)];
+  }
+
+  // 2026-12-11: the fact sentence the pacing question carries — the number
+  // the chart shows, so the model answers from the same figure the card
+  // displays.  "" when there is no number: the question stays as it is.
+  function paceFact(lang, n) {
+    if (typeof n !== "number" || !isFinite(n)) return "";
+    const tpl = analysisUi(lang).paceFact;
+    if (!tpl) return "";  // a dictionary without the sentence: no fact, never "undefined"
+    return fillTpl(tpl, { n: Math.round(n) });
+  }
+
+  // 2026-12-12: the question a feature chip asks (user request): the term, a
+  // one-sentence description, and one or two examples from the video.  The
+  // chip text rides as-is — the LLM wrote it in the report's language, and
+  // the template's language follows the report too.  "" for an empty term:
+  // app.js falls back to its own English sentence.
+  function deviceQuestion(chip, lang) {
+    const term = String(chip == null ? "" : chip).trim();
+    if (!term) return "";
+    const tpl = analysisUi(lang).deviceQuestion;
+    if (!tpl) return "";
+    return fillTpl(tpl, { chip: term });
+  }
+
   // Build the analysis block from report.analysis: one card per dimension
   function analysisBlock(state) {
     const a = (state.report && state.report.analysis) || null;
     if (!a) return null;
+    const t = analysisUi(state.reportLang);  // 5d: the UI strings for this language
+    // The English enums: they locate the current step on the scale (5d keeps
+    // them English; the display labels come from the dictionary / the LLM).
     const STEP_NAMES = ["very casual", "casual", "neutral", "formal", "academic"];
-    const ENDS = ["\u22121 negative", "0 neutral", "+1 positive"];
-    const DIMENSIONS = ["sentiment", "tone", "rhythm"];
+    const DIMENSIONS = ["sentiment", "tone", "structure", "clarity", "rhythm"];
     const dimensions = [];
 
     // Chips helper: collect text items that are not blank
@@ -581,7 +1071,10 @@
       for (let i = 0; i < arr.length; i++) {
         const t = arr[i];
         if (typeof t === "string") {
-          const s = t.trim();
+          // A chip is a tag, not a sentence (user, 2026-12-11: "as
+          // etiquetas têm palavras a mais"): the parenthetical examples go;
+          // a chip that was only an example disappears.
+          const s = t.trim().replace(/\s*\([^)]*\)/g, "").trim();
           if (s.length) out.push(s);
         }
       }
@@ -591,9 +1084,17 @@
     for (const key of DIMENSIONS) {
       const dim = a[key];
       const name = key.charAt(0).toUpperCase() + key.slice(1);
+      // 5d: the displayed name — only set when the dictionary's differs from
+      // the English one, so the EN blocks keep their exact shape (name drives
+      // the CSS class and the chat question; title is what the card shows).
+      const title = t[key] && t[key] !== name ? t[key] : null;
       let summary = null;
       let text = "";
       let chips = [];
+      let outline = [];
+      let closureVal = null;  // 2026-12-11: the closure enum, for the badge
+      let meterVal = null;    // 2026-12-11: the clarity level index, for the meter
+      let chipAsk = false;    // 2026-12-12: the chips are features — clickable questions
       let sentimentScale = null;
       let formalityScale = null;
 
@@ -601,20 +1102,24 @@
       if (dim === undefined) continue;
       // explicitly null: "Not available."
       if (dim === null || typeof dim !== "object") {
-        dimensions.push({ name: name, summary: "Not available.", text: "", chips: [], sentiment: null, formality: null });
+        const card = { name: name, summary: t.notAvailable, text: "", chips: [], sentiment: null, formality: null };
+        if (title) card.title = title;
+        dimensions.push(card);
         continue;
       }
 
       // ── Sentiment: reads overall, label, notes (nothing else) ──
       if (key === "sentiment") {
+        // 5d: the LLM's localized label wins over the English enum
+        const sentWord = dim.label_display || dim.label;
         if (dim.overall !== undefined) {
           const o = dim.overall;
           if (typeof o === "number" && !isNaN(o) && isFinite(o) && typeof o !== "boolean") {
             if (o >= -1 && o <= 1) {
               const position = Math.round((o + 1) / 2 * 1000) / 10;
               const label_at = Math.max(12, Math.min(88, position));
-              const label = dim.label ? dim.label + ", " + o.toFixed(2) : o.toFixed(2);
-              sentimentScale = { position: position, label_at: label_at, label: label, ends: ENDS };
+              const label = sentWord ? sentWord + ", " + o.toFixed(2) : o.toFixed(2);
+              sentimentScale = { position: position, label_at: label_at, label: label, ends: t.ends };
               summary = "";  // scale shows the label, summary stays empty
             }
           }
@@ -628,19 +1133,22 @@
       if (key === "tone") {
         const registerParts = (d) => {
           const parts = [];
-          if (d.register) parts.push(d.register);
+          if (d.register) parts.push(d.register_label || d.register);  // 5d
           if (typeof d.confidence === "number" && !isNaN(d.confidence) && isFinite(d.confidence)) {
-            parts.push("confidence " + d.confidence.toFixed(2));
+            parts.push(t.confidence + " " + d.confidence.toFixed(2));
           }
           return parts;
         };
         if (dim.formality !== undefined) {
           const idx = STEP_NAMES.indexOf(dim.formality);
           if (idx !== -1) {
-            formalityScale = { steps: STEP_NAMES, current: idx };
+            // 5d: the scale's step labels come from the dictionary (EN keeps
+            // the same array); the name shows only when localized.
+            formalityScale = { steps: t.steps, current: idx };
+            if (t.formalityName !== "Formality") formalityScale.name = t.formalityName;
             summary = registerParts(dim).length ? registerParts(dim).join(" · ") : "";
           } else {
-            summary = [dim.formality].concat(registerParts(dim)).join(" · ");
+            summary = [dim.formality_label || dim.formality].concat(registerParts(dim)).join(" · ");
           }
         }
         // Tone summary fallback: when formality is undefined (no tone step data),
@@ -651,38 +1159,74 @@
         // Chips: Tone reads features (nothing else)
         if (dim.features) {
           chips = chipsOf(dim.features);
+          if (chips.length) chipAsk = true;  // 2026-12-12: click asks about the feature
         }
       }
 
       // ── Rhythm: reads pacing, words_per_minute, rhetorical_devices (nothing else) ──
       if (key === "rhythm") {
         const rhythmParts = [];
-        if (dim.pacing) rhythmParts.push(dim.pacing);
+        if (dim.pacing) rhythmParts.push(dim.pacing_label || dim.pacing);  // 5d
         if (typeof dim.words_per_minute === "number" && !isNaN(dim.words_per_minute) && isFinite(dim.words_per_minute)) {
-          rhythmParts.push(Math.round(dim.words_per_minute) + " wpm");
+          rhythmParts.push(fillTpl(t.wpm, { n: Math.round(dim.words_per_minute) }));
         }
         summary = rhythmParts.length ? rhythmParts.join(" · ") : "";
         // Chips: Rhythm reads rhetorical_devices (nothing else)
         if (dim.rhetorical_devices) {
           chips = chipsOf(dim.rhetorical_devices);
+          if (chips.length) chipAsk = true;  // 2026-12-12: click asks about the device
         }
       }
 
+      // ── Structure: reads outline, closure, notes (nothing else) ──
+      // 2026-12-11: the plan of the video — the moves in order, whether the
+      // ending pays it off, and notes; the outline renders as its own ordered
+      // list in the card (app.js).
+      if (key === "structure") {
+        outline = chipsOf(dim.outline);
+        const closureWord = dim.closure_label || dim.closure;
+        if (closureWord) summary = String(closureWord);
+        const cl = dim.closure;
+        if (cl === "delivers" || cl === "partial" || cl === "missing") closureVal = cl;
+        if (dim.notes) text = String(dim.notes).trim();
+      }
+
+      // ── Clarity: reads level, notes, examples (nothing else) ──
+      if (key === "clarity") {
+        const levelWord = dim.level_label || dim.level;
+        if (levelWord) summary = String(levelWord);
+        const lvIdx = ["very clear", "clear", "mixed", "unclear"].indexOf(dim.level);
+        // 2026-12-11: segments filled = clarity amount — very clear fills 4,
+        // unclear fills 1 (the list runs best → worst).
+        if (lvIdx !== -1) meterVal = 4 - lvIdx;
+        if (dim.notes) text = String(dim.notes).trim();
+        if (dim.examples) chips = chipsOf(dim.examples);
+      }
+
       // Label fallback: summary is "" or null after processing; use label text
-      if ((summary === "" || summary === null) && dim.label && !sentimentScale) {
-        summary = dim.label;
+      // (5d: the localized label wins over the English enum)
+      if ((summary === "" || summary === null) && !sentimentScale) {
+        const word = dim.label_display || dim.label;
+        if (word) summary = word;
       }
 
       // A dimension with nothing to show has no card (summary must be truthy, or have content)
-      if (!summary && !text && !chips.length && !sentimentScale && !formalityScale) continue;
+      if (!summary && !text && !chips.length && !sentimentScale && !formalityScale
+          && !outline.length) continue;
 
-      dimensions.push({ name: name, summary: summary, text: text, chips: chips, sentiment: sentimentScale, formality: formalityScale });
+      const card = { name: name, summary: summary, text: text, chips: chips, sentiment: sentimentScale, formality: formalityScale };
+      if (title) card.title = title;
+      if (outline.length) card.outline = outline;
+      if (closureVal) card.closure = closureVal;
+      if (meterVal) card.meter = meterVal;
+      if (chipAsk) card.chipAsk = true;
+      dimensions.push(card);
     }
 
     if (!dimensions.length) return null;
     return {
       kind: "analysis",
-      text: dimensions.map(function(d) { return d.name; }).join(" · "),
+      text: dimensions.map(function(d) { return d.title || d.name; }).join(" · "),
       dimensions: dimensions,
     };
   }
@@ -691,6 +1235,7 @@
   function reportSections(state) {
     const out = [];
     const r = state.report;
+    const t = analysisUi(state.reportLang);  // 5d: the pace chart's strings
     if (r.summary) out.push({ kind: "heading", text: "Summary" }, { kind: "text", text: String(r.summary) });
     if (r.keypoints && r.keypoints.length) {
       out.push({ kind: "heading", text: "Key points" });
@@ -698,7 +1243,9 @@
     }
     if (r.chapters && r.chapters.length) {
       out.push({ kind: "heading", text: chaptersHeading(r.chapters) });
-      out.push(...chapterBlocks(r.chapters));
+      const notice = detectedNotice(r.chapters);
+      if (notice) out.push(notice);
+      out.push(...chapterBlocks(r.chapters, r.content));
     }
     if (r.questions && r.questions.length) {
       out.push({ kind: "heading", text: "Questions" });
@@ -725,17 +1272,15 @@
       }
       const bars = p.bars.map((b) => ({
         ...b,
-        label: formatTime(b.start) + '\u2013' + formatTime(b.end) + ' \u00b7 ' + b.wpm + ' wpm',
+        label: formatTime(b.start) + '\u2013' + formatTime(b.end) + ' \u00b7 ' + fillTpl(t.wpm, { n: b.wpm }),
       }));
       const highest = Math.max(...p.bars.map((b) => b.wpm));
       const span = p.span;
       const axis = [0, span / 4, span / 2, (3 * span) / 4, span].map((s) => formatTime(s));
       const barWidth = Math.round(span / p.bars.length);
-      const note = "Timeline of the video: one bar every " + barWidth + " s, as tall as the words per minute " +
-        "spoken in it (highest " + highest + "). Dotted line: the average. Dashed lines: chapters. Solid line: " +
-        "the moving average (each bar with the two on each side).";
-      const scale = [highest + " wpm", Math.round(highest / 2) + "", "0"];
-      const avgLabel = "avg " + p.average + " wpm";
+      const note = fillTpl(t.paceNote, { w: barWidth, h: highest });
+      const scale = [fillTpl(t.wpm, { n: highest }), Math.round(highest / 2) + "", "0"];
+      const avgLabel = fillTpl(t.avgWpm, { n: p.average });
       const trend = p.bars.map((bar, i) => {
         const weights = [1, 2, 3, 2, 1];
         const wSum = [1, 2, 3, 2, 1].reduce((a, w, j) => {
@@ -753,7 +1298,7 @@
       }
       out.push({
         kind: "pace",
-        text: "Speaking pace \u00b7 average " + p.average + " words per minute",
+        text: fillTpl(t.paceTitle, { n: p.average }),
         span: span,
         bars: bars,
         marks: marks,
@@ -846,5 +1391,8 @@
     formatLength,
     formatCount,
     markdownLines,
+    elaborateQuestion,
+    paceFact,
+    deviceQuestion,
   });
 })();

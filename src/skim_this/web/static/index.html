@@ -57,7 +57,7 @@
             <input id="history-search" class="history-search" type="search" placeholder="Search title, channel, model…" autocomplete="off" spellcheck="false">
             <div id="history-filters" class="history-toolbar">
               <select id="filter-source" class="btn small" title="Filter by source">
-                <option value="">All sources</option>
+                <option value="">Source</option>
                 <option value="youtube">YouTube</option>
                 <option value="webpage">Webpage</option>
                 <option value="text">Text</option>
@@ -65,9 +65,12 @@
                 <option value="chat">Chat</option>
               </select>
               <select id="filter-model" class="btn small" title="Filter by model">
-                <option value="">All models</option>
+                <option value="">Model</option>
               </select>
-              <button id="clear-filters" class="btn small" type="button" title="Clear the search and both filters">Clear filters</button>
+              <select id="filter-lang" class="btn small" title="Filter by language">
+                <option value="">Language</option>
+              </select>
+              <button id="clear-filters" class="btn small" type="button" title="Clear the search and all filters">Clear</button>
               <button id="history-edit" class="btn small" type="button" title="Select rows (edit mode)" aria-pressed="false" hidden>✎</button>
               <button id="history-group" class="btn small" type="button" title="Group the entries by their source" aria-pressed="false" hidden>⧉</button>
             </div>
@@ -136,11 +139,26 @@
           <label class="config-item" for="lang">Language</label>
           <select id="lang" name="lang"></select>
           <label class="config-item" for="size">Length</label>
-          <select id="size" name="size"></select>
+          <!-- The ruler is the visible control (user, 2026-12-11: "controlo
+               tipo régua"); the select stays hidden as the source of the
+               value the body reads. -->
+          <span class="size-cell">
+            <select id="size" name="size" class="visually-hidden" tabindex="-1" aria-hidden="true"></select>
+            <div class="size-ruler" id="size-ruler" role="slider" tabindex="0"
+                 aria-label="Length" aria-valuemin="0" aria-valuemax="4"
+                 aria-valuenow="3" aria-valuetext="L">
+              <div class="size-track">
+                <div class="size-fill" id="size-fill"></div>
+                <div class="size-thumb" id="size-thumb"></div>
+              </div>
+              <div class="size-ticks" id="size-ticks"></div>
+            </div>
+          </span>
         </div>
         <label for="questions" class="questions-label">Questions</label>
         <textarea id="questions" name="questions" rows="3"
-                  placeholder="one question per line, asked when summarizing"></textarea>
+                  placeholder="one question per line, asked when summarizing"
+                  autocomplete="off" spellcheck="false"></textarea>
 
         <label for="refresh-report" class="check">
           <input id="refresh-report" name="refresh-report" type="checkbox">
@@ -166,7 +184,8 @@
              whitespace at the top of the right panel). -->
         <div id="report-title-bar" class="report-title-bar" hidden>
           <h2 id="report-title" class="report-title"></h2>
-          <button id="report-rerun" class="btn small" type="button" title="Rerun with same settings">&#x21bb;<span class="btn-caption">Rerun</span></button>
+          <button id="report-rerun" class="btn small" type="button" title="Back to the form: adjust the settings if you want, then run again">&#x21bb;<span class="btn-caption">Rerun…</span></button>
+          <button id="report-discard" class="btn small" type="button" title="Discard report: delete it from history">&#x1F5D1;<span class="btn-caption">Discard</span></button>
           <button id="report-copy-md" class="btn small" type="button" title="Copy as Markdown">&#x2398;<span class="btn-caption">Copy</span></button>
         </div>
         <!-- Report tab bar -->
@@ -193,7 +212,7 @@
                 <div id="chat-buttons">
                   <button id="chat-stop" class="btn stop-btn icon-btn" type="button" disabled title="Stop">&#x23F9;</button>
                   <button id="chat-send" class="btn primary" type="button" disabled title="Send">&#x25B6;</button>
-                  <button id="chat-restart" class="btn" type="button" disabled title="Clear chat">&#x267B;</button>
+                  <button id="chat-restart" class="btn" type="button" disabled title="Clear chat (deletes the conversation)">&#x267B;</button>
                   <button id="chat-save" class="btn" type="button" disabled title="Save to history">&#x1F4BE;</button>
                 </div>
               </div>

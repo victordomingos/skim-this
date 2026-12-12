@@ -37,7 +37,8 @@ pulls a request off the socket, hands it to ``WebCore.handle``, and writes the
 Every response carries ``Content-Security-Policy: default-src 'self'; img-src 'self' https://img.youtube.com https://i.ytimg.com;`` (a
 script injected into the page cannot load remote code; YouTube image hosts are explicitly allowed for thumbnails);
 ``X-Content-Type-Options: nosniff`` and ``Referrer-Policy: no-referrer``;
-``/api/*`` additionally carries ``Cache-Control: no-store``, the errors
+``/api/*`` additionally carries ``Cache-Control: no-store`` and the page
+and static files ``Cache-Control: no-cache``, the errors
 included.  Header names
 match in any case; a query string is ignored for routing.  Static names must
 be plain (no ``/``, no ``\\``, no ``..``, nothing percent-encoded) and of one
@@ -88,11 +89,13 @@ class WebCore:
 
     *token* defaults to a fresh ``secrets.token_urlsafe(16)``; *server* is the
     name ``/api/info`` reports (which adapter is serving).  *data_dir* is the
-    folder of the page's settings file (``web-settings.json``) — the standard
-    data folder when ``None``; *env* is the mapping the ``LLM_*`` variables
-    are read from (the process environment when ``None``).  Both are needed
-    for the settings and models routes (32d); the 32b routes ignore them.
-    *cache_dir* (32e) is where the YouTube cache lives; *heartbeat* (32e) is
+    folder of the one database (``storage.STORE_FILE``: settings, history,
+    YouTube cache) — the standard data folder when ``None``; *env* is the
+    mapping the ``LLM_*`` variables are read from (the process environment when
+    ``None``).  Both are needed for the settings and models routes (32d); the
+    32b routes ignore them.
+    *cache_dir* (32e) is where the thumbnails live (the YouTube cache itself
+    moved to the one database); *heartbeat* (32e) is
     the SSE idle timeout before a heartbeat ping.
     """
 
@@ -285,12 +288,12 @@ class WebCore:
         except OSError:
             return self._error(404, "not found")
         suffix = "." + name.rsplit(".", 1)[1].lower()
-        return Response(200, self._headers(_STATIC_TYPES[suffix]), body)
+        return Response(200, self._headers(_STATIC_TYPES[suffix], cache="no-cache"), body)
 
     def _page(self) -> Response:
         file = importlib.resources.files("skim_this.web") / "static" / "index.html"
         body = file.read_bytes().replace(b"__SKIM_TOKEN__", self.token.encode("utf-8"))
-        return Response(200, self._headers("text/html; charset=utf-8"), body)
+        return Response(200, self._headers("text/html; charset=utf-8", cache="no-cache"), body)
 
     def _info(self) -> Response:
         current = self._jobs.current
@@ -349,7 +352,7 @@ class WebCore:
                 "languages": [{"code": code, "name": name} for code, name in LANGUAGES.items()],
                 "sizes": list(SIZES),
                 "sections": [{"name": name, "letter": letter} for name, letter in zip(SECTIONS, LETTERS)],
-                "analysis": ["sentiment", "tone", "rhythm"],
+                "analysis": ["sentiment", "tone", "rhythm", "structure", "clarity"],
             },
         })
 
@@ -493,15 +496,18 @@ class WebCore:
 
     # ── response helpers (so every error looks the same) ────────────────────
 
-    def _headers(self, content_type: str, *, api: bool = False) -> dict[str, str]:
+    def _headers(self, content_type: str, *, api: bool = False,
+                  cache: str | None = None) -> dict[str, str]:
         headers = {
             "Content-Type": content_type,
-            "Content-Security-Policy": "default-src 'self'; img-src 'self' https://img.youtube.com https://i.ytimg.com;",
+            "Content-Security-Policy": "default-src 'self'; img-src 'self' https://img.youtube.com https://i.ytimg.com; style-src 'self' 'unsafe-inline';",
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
         }
         if api:  # every /api/* response, the errors included
             headers["Cache-Control"] = "no-store"
+        elif cache:  # 14b: the page and the static code must never go stale
+            headers["Cache-Control"] = cache
         return headers
 
     def _error(self, status: int, message: str, *, api: bool = False) -> Response:
@@ -677,9 +683,9 @@ class WebCore:
         if "questions" in final_sections and not spec.questions:
             return self._json(400, {"error": "invalid setting", "field": "questions"})
 
-        # No analysis field and "analysis" among sections → three dimensions
+        # No analysis field and "analysis" among sections → the dimensions
         if data.get("analysis") is None and "analysis" in final_sections:
-            final_analysis = ("sentiment", "tone", "rhythm")
+            final_analysis = ("sentiment", "tone", "rhythm", "structure", "clarity")
 
         # With dimensions, "analysis" in sections exactly once (add at end when missing)
         if final_analysis:
@@ -1025,7 +1031,7 @@ class WebCore:
         """The counts the ``GET /api/storage`` route returns."""
         from skim_this.service import open_cache, open_history
 
-        cache = open_cache(self.cache_dir)
+        cache = open_cache(self.data_dir)
         history = open_history(self.data_dir)
         videos, transcripts = cache.counts()
         return {
@@ -1061,7 +1067,7 @@ class WebCore:
         if what == "cache":
             from skim_this.service import open_cache
 
-            open_cache(self.cache_dir).clear()
+            open_cache(self.data_dir).clear()
         else:
             from skim_this.service import open_history
 
@@ -1181,7 +1187,8 @@ class WebCore:
             return self._json(404, {"error": "not found"})
         return self._json(200, {
             "events": [events.history(entry),
-                        events.done(report, model=entry.model, from_history=True)],
+                        events.done(report, model=entry.model, from_history=True,
+                                    lang=getattr(entry, "lang", None))],
             "report": report.to_dict(),
         })
 
@@ -1370,15 +1377,15 @@ class WebCore:
             raise ValueError()
         if not value:
             raise ValueError()
-        valid = {"sentiment", "tone", "rhythm", "all"}
+        valid = {"sentiment", "tone", "rhythm", "structure", "clarity", "all"}
         for v in value:
             if not isinstance(v, str) or v not in valid:
                 raise ValueError()
-        # "all" expands to the three
+        # "all" expands to the five
         if "all" in value and len(value) > 1:
             raise ValueError()
         if value == ["all"]:
-            return ["sentiment", "tone", "rhythm"]
+            return ["sentiment", "tone", "rhythm", "structure", "clarity"]
         return value
 
     def _validate_refresh(self, value: object) -> bool:
@@ -1392,7 +1399,7 @@ class WebCore:
         return {
             "Content-Type": "text/event-stream; charset=utf-8",
             "Cache-Control": "no-store",
-            "Content-Security-Policy": "default-src 'self'; img-src 'self' https://img.youtube.com https://i.ytimg.com;",
+            "Content-Security-Policy": "default-src 'self'; img-src 'self' https://img.youtube.com https://i.ytimg.com; style-src 'self' 'unsafe-inline';",
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
         }

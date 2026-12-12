@@ -4,9 +4,10 @@ list and reopen past reports.
 
 Reports are *user data*, not a cache: the history lives in the data folder
 (``config.data_dir()`` / ``SKIM_DATA_DIR``) and its entries never expire
-(the YouTube cache in :mod:`skim_this.cache` is what expires).  ``HISTORY_FILE``
-is the file name inside that folder; ``SCHEMA_VERSION`` is its own,
-independent of the cache's.
+(the YouTube cache in :mod:`skim_this.cache` is what expires).  Both stores
+share one database (``storage.STORE_FILE``) and one ``SCHEMA_VERSION``;
+``HISTORY_FILE`` keeps the name of the legacy ``history.sqlite`` that
+``storage.ensure_migrated`` reads from.
 
 The public parts:
 
@@ -52,40 +53,18 @@ from .models import (
     TranscriptLine,
     Content,
 )
+from .storage import (
+    SCHEMA_REPORTS as _SCHEMA_REPORTS,
+    SCHEMA_VERSION,
+)
 
-#: The name of the report history file inside the data folder.
+#: The name of the legacy report-history file (the migration source only;
+#: the table now lives in ``storage.STORE_FILE`` in the data folder).
 HISTORY_FILE = "history.sqlite"
-
-#: The schema version of the history's own database (independent of the
-#: cache's).  A different ``PRAGMA user_version`` is not ours.
-SCHEMA_VERSION = 4
 
 #: Seconds to wait for other writers instead of failing (one connection
 #: per operation, so the object can be shared by threads).
 _BUSY_TIMEOUT = 5.0
-
-_SCHEMA_REPORTS = """
-CREATE TABLE IF NOT EXISTS reports (
-    seq         INTEGER PRIMARY KEY AUTOINCREMENT,
-    key         TEXT NOT NULL UNIQUE,
-    video_id    TEXT NOT NULL,
-    title       TEXT NOT NULL,
-    channel     TEXT NOT NULL,
-    created_at  REAL NOT NULL,
-    provider    TEXT,
-    model       TEXT,
-    sections    TEXT NOT NULL,
-    url         TEXT,
-    lang        TEXT,
-    size        TEXT,
-    questions   TEXT,
-    refresh     INTEGER NOT NULL DEFAULT 0,
-    think       INTEGER NOT NULL DEFAULT 0,
-    output_language TEXT NOT NULL DEFAULT 'English',
-    data            TEXT NOT NULL,
-    conversation_history TEXT,
-    source      TEXT NOT NULL DEFAULT 'report'
-)"""
 
 
 # ── 1. The report as data ─────────────────────────────────────────────────────
@@ -146,6 +125,7 @@ def _chapters_to_data(chapters: list[ChapterSummary]) -> list[dict]:
             "title": c.title,
             "summary": c.summary,
             "source": c.source,
+            "translated_title": c.translated_title,
         }
         for c in chapters
     ]
@@ -153,7 +133,8 @@ def _chapters_to_data(chapters: list[ChapterSummary]) -> list[dict]:
 
 def _chapters_from_data(data: list[dict]) -> list[ChapterSummary]:
     return [
-        ChapterSummary(c["start"], c["end"], c["title"], c["summary"], c["source"])
+        ChapterSummary(c["start"], c["end"], c["title"], c["summary"], c["source"],
+                       c.get("translated_title"))  # old reports lack the field (6d)
         for c in data
     ]
 
@@ -407,8 +388,8 @@ def _generate_chat_title(
 class ReportHistory:
     """SQLite history of the reports this library has produced.
 
-    ``path`` is the database file (``HISTORY_FILE`` inside the data folder
-    in practice).  The constructor does no I/O: the parent folders and the
+    ``path`` is the database file (``storage.STORE_FILE`` inside the data
+    folder in practice).  The constructor does no I/O: the parent folders and the
     file appear on the first write, and a read when the file does not exist
     is a miss that does not create it.  Each operation opens its own
     connection (open, use, close) with a few seconds of busy timeout, so the

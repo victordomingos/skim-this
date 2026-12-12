@@ -329,10 +329,11 @@ def history_command(
     as_json : bool
         When True, print JSON instead of a text table.
     """
-    from skim_this.history import HISTORY_FILE, ReportHistory
+    from skim_this.history import ReportHistory
     from skim_this.config import data_dir
+    from skim_this.storage import STORE_FILE
 
-    history_path = data_dir() / HISTORY_FILE
+    history_path = data_dir() / STORE_FILE
     if not history_path.is_file():
         console = Console()
         console.print("Report history is empty.")

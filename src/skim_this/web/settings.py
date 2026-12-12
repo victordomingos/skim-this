@@ -1,7 +1,7 @@
 """32d — the web GUI's settings screen: what the page saves, and how it wins.
 
-The page's settings live in ``web-settings.json`` in the data folder
-(:func:`settings_path`), as a :class:`WebSettings` object read with
+The page's settings live in the one database (``storage.STORE_FILE``) in the
+data folder (:func:`settings_path`), as a :class:`WebSettings` object read with
 :func:`load` and written with :func:`save`.  They never hold the API key:
 the key always comes from the ``LLM_API_KEY`` environment variable (or its
 default), through :func:`effective`.
@@ -27,6 +27,7 @@ entries are kept as given.  ``from_data`` and :func:`load` read it, and
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,7 @@ from skim_this.api import (
     SIZES,
     LlmSettings,
     SectionsError,
+    STORE_FILE,
     available_providers,
     get_provider,
     parse_sections,
@@ -44,6 +46,7 @@ from skim_this.api import (
     resolve_data_dir,
     resolve_settings,
 )
+from skim_this.storage import SCHEMA_SETTINGS as SCHEMA_SETTINGS_DDL
 
 __all__ = (
     "SETTINGS_FILE",
@@ -60,6 +63,9 @@ __all__ = (
 )
 
 SETTINGS_FILE = "web-settings.json"
+
+#: Seconds to wait for other writers instead of failing.
+_BUSY_TIMEOUT = 5.0
 
 
 @dataclass(frozen=True)
@@ -290,21 +296,37 @@ def to_data(settings: WebSettings) -> dict:
 
 
 def settings_path(data_dir: str | Path | None = None) -> Path:
-    """The settings file: ``web-settings.json`` in *data_dir*, else in the
-    standard data folder (``config.data_dir()``)."""
+    """The one database file (``storage.STORE_FILE``) that holds the
+    settings: in *data_dir*, else in the standard data folder
+    (``config.data_dir()``)."""
     base = Path(data_dir) if data_dir is not None else resolve_data_dir()
-    return base / SETTINGS_FILE
+    return base / STORE_FILE
 
 
 def load(path: str | Path) -> WebSettings:
-    """Read the settings file, leniently.
+    """Read the settings, leniently.
 
-    A missing, unreadable or non-object file gives the defaults.  A bad
-    field takes its default; the other fields are kept.
+    A missing, unreadable or non-database file gives the defaults; so does
+    a bad row.  A bad field takes its default; the other fields are kept.
     """
+    path = Path(path)
+    if not path.is_file():
+        return WebSettings()
     try:
-        data: Any = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        conn = sqlite3.connect(path, timeout=_BUSY_TIMEOUT)
+        try:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = 'web'"
+            ).fetchone()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return WebSettings()
+    if row is None:
+        return WebSettings()
+    try:
+        data: Any = json.loads(row[0])
+    except ValueError:
         return WebSettings()
     if not isinstance(data, dict):
         return WebSettings()
@@ -318,17 +340,25 @@ def load(path: str | Path) -> WebSettings:
 
 
 def save(path: str | Path, settings: WebSettings) -> None:
-    """Write the settings as JSON, creating the folders.
+    """Write the settings into the one database, creating the folders.
 
-    The write goes through a temporary file next to the target and
-    ``Path.replace``, so the file never holds a half-written document (and
-    no temporary file is left behind).
+    The settings go in as one JSON text in the ``settings`` table (row
+    ``web``); SQLite's transaction is the atomicity guarantee (the file
+    never holds a half-written document, and no temporary file is left
+    behind).
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(to_data(settings), indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    conn = sqlite3.connect(path, timeout=_BUSY_TIMEOUT)
+    try:
+        conn.execute(SCHEMA_SETTINGS_DDL)
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('web', ?)",
+            (json.dumps(to_data(settings)),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 # ── what the settings mean ───────────────────────────────────────────────────

@@ -14,8 +14,10 @@ this; every other provider keeps its old fire-and-forget behaviour.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
+from skim_this.llm.base import Cancelled
 from skim_this.llm.providers.base import Provider
 from skim_this.llm.selection import NoModelError
 
@@ -39,6 +41,18 @@ def _is_loaded(provider: Provider, model: str) -> bool:
     return loaded is not None and model in loaded
 
 
+def _check_cancelled(cancel: threading.Event | None) -> None:
+    """Raise :class:`Cancelled` once the user pressed Stop.
+
+    The wait loops below run for minutes on a slow load (user,
+    2026-12-10: the header pill's ⏹ seemed to do nothing while the model
+    was loading) — the job only ends with its ``cancelled`` terminal when
+    something consults the event, so every wait point does.
+    """
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+
+
 def ensure_model_loaded(
     provider: Provider,
     model: str,
@@ -46,6 +60,7 @@ def ensure_model_loaded(
     wait: float = LOAD_WAIT,
     poll: float = POLL_EVERY,
     refuse_grace: float = REFUSE_GRACE,
+    cancel: threading.Event | None = None,
 ) -> None:
     """Make sure *model* is in memory on *provider* before returning.
 
@@ -61,6 +76,9 @@ def ensure_model_loaded(
     * The load is accepted → poll until *model* is in memory; when
       *wait* seconds pass without it, raise a :class:`NoModelError`
       (the model may not fit in memory).
+    * *cancel* (the job's Stop event) set at any wait point → raise
+      :class:`Cancelled`: pressing Stop ends the job within a poll
+      instead of waiting the load out (user, 2026-12-10).
     """
     loaded = None
     try:
@@ -72,6 +90,7 @@ def ensure_model_loaded(
 
     if loaded is None:
         _log.debug("ensure_model_loaded: loaded_models returned None, fire-and-forget load")
+        _check_cancelled(cancel)
         try:
             provider.load_model(model)
         except Exception:
@@ -87,6 +106,7 @@ def ensure_model_loaded(
     # LM Studio has not yet reflected that in ``/api/v0/models``.
     _log.debug("ensure_model_loaded: no model loaded, waiting briefly")
     for _ in range(10):
+        _check_cancelled(cancel)
         time.sleep(poll)
         loaded = provider.loaded_models()
         if loaded and model in loaded:
@@ -96,6 +116,7 @@ def ensure_model_loaded(
             # Server became unreachable — fall through to load_model
             break
 
+    _check_cancelled(cancel)
     ack = None
     try:
         ack = provider.load_model(model)
@@ -112,6 +133,7 @@ def ensure_model_loaded(
         deadline = time.monotonic() + refuse_grace
         polls = 0
         while time.monotonic() < deadline:
+            _check_cancelled(cancel)
             polls += 1
             time.sleep(poll)
             if _is_loaded(provider, model):
@@ -130,6 +152,7 @@ def ensure_model_loaded(
     deadline = time.monotonic() + wait
     polls = 0
     while time.monotonic() < deadline:
+        _check_cancelled(cancel)
         polls += 1
         time.sleep(poll)
         if _is_loaded(provider, model):

@@ -96,6 +96,7 @@ def run(
     max_chars: int | None = None,
     on_notice: Callable[[str], None] = lambda _: None,
     on_chapters: Callable[[list[ChapterSummary]], None] = lambda _: None,
+    on_chapters_partial: Callable[[list[ChapterSummary]], None] = lambda _: None,
     questions: list[str] | None = None,
     analysis_dimensions: list[str] | None = None,
     clock: Callable[[], float] = _time.monotonic,
@@ -138,6 +139,12 @@ def run(
     (``source="detected"``): detection reuses the ``"chapters"`` stage with
     detail ``(index, total)`` and the ``"chapters_N"`` usage keys, one
     request per part of the timed transcript.
+
+    *on_chapters_partial(chapters)* is called after every chapter group
+    (and every single-chapter retry, and every detected part) with the
+    chapters summarized so far, in chapter order — the web UI replaces its
+    Chapters-tab list each time, so the tab fills live instead of appearing
+    only when the stage ends.  The CLI ignores it (default: no-op).
 
     *on_metadata(content)* is called right after metadata is fetched,
     before the transcript is fetched.
@@ -534,7 +541,7 @@ def run(
     # ── Chapters (after summary + keypoints, before questions) ──
     if "chapters" in sections:
         chapters: list[Chapter] = sorted(content.chapters, key=lambda c: c.start)
-        summaries: dict[int, str] = {}
+        summaries: dict[int, tuple[str, str | None]] = {}
         if llm is not None and transcript is not None and chapters:
             # Each chapter's caption text: lines normalized (inner whitespace
             # runs to one space, empty lines skipped) and joined with one
@@ -554,6 +561,20 @@ def run(
                 if budget
                 else [list(range(1, len(blocks) + 1))]
             )
+
+            def _emit_partial() -> None:
+                # 2026-12-12: progressive fill — the chapters summarized so
+                # far, in chapter order; jobs emits a chapters event per
+                # call and the web tab replaces its list.
+                on_chapters_partial([
+                    ChapterSummary(
+                        c.start, c.end, c.title, summaries[i][0], "youtube",
+                        summaries[i][1] if summaries[i][1] != c.title else None,
+                    )
+                    for i, c in enumerate(chapters, start=1)
+                    if i in summaries
+                ])
+
             answered: set[int] = set()
             for i, group in enumerate(groups, start=1):
                 _check_cancel()
@@ -581,13 +602,15 @@ def run(
                 elapsed = clock() - t_ch
                 on_stage_end(
                     "chapters", (i, len(groups)),
-                    None if reply is None else {j: summaries.get(j, "") for j in group},
+                    None if reply is None
+                    else {j: (summaries[j][0] if j in summaries else "") for j in group},
                     usage[f"chapters_{i}"], elapsed,
                 )
                 for notice in reply_notices(
                     f"chapter group {i} of {len(groups)}", usage[f"chapters_{i}"]
                 ):
                     on_notice(notice)
+                _emit_partial()
             # 30e: each chapter left without a summary by a cut group reply
             # gets one plain-text request of its own, in chapter order.
             # Chapters whose group request failed are not retried.
@@ -613,7 +636,7 @@ def run(
                 else:
                     result = parse_single(reply)
                     if result:
-                        summaries[i] = result
+                        summaries[i] = (result, None)  # no translation for the fallback
                 elapsed = clock() - t_ch
                 on_stage_end("chapter", (k, len(retry)), result,
                              usage[f"chapters_retry_{i}"], elapsed)
@@ -621,13 +644,21 @@ def run(
                     f"chapter {i}", usage[f"chapters_retry_{i}"]
                 ):
                     on_notice(notice)
+                _emit_partial()
                 if result is None:
                     break
             missing = sum(1 for i in range(1, len(chapters) + 1) if i not in summaries)
             if missing:
                 on_notice(f"{missing} of {len(chapters)} chapters got no summary.")
             chapters_result = [
-                ChapterSummary(c.start, c.end, c.title, summaries.get(i, ""), "youtube")
+                ChapterSummary(
+                    c.start, c.end, c.title,
+                    summaries[i][0] if i in summaries else "",
+                    "youtube",
+                    # A "translation" identical to the original adds nothing
+                    # (the model was asked to omit it, but not always obeyed).
+                    summaries[i][1] if i in summaries and summaries[i][1] != c.title else None,
+                )
                 for i, c in enumerate(chapters, start=1)
             ]
         elif llm is not None and transcript is not None:
@@ -677,6 +708,8 @@ def run(
                     f"section detection part {i} of {n_parts}", usage[f"chapters_{i}"]
                 ):
                     on_notice(notice)
+                # 2026-12-12: progressive fill for detected sections too.
+                on_chapters_partial(to_summaries(detected_items, content.duration))
             chapters_result = to_summaries(detected_items, content.duration)
             if not chapters_result:
                 on_notice("No sections could be detected.")

@@ -18,22 +18,23 @@ facade re-exports these names for convenience.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
-from skim_this.cache import YOUTUBE_FILE, YoutubeCache, cached_fetchers
+from skim_this.cache import YoutubeCache, cached_fetchers
 from skim_this.config import (
     LlmSettings,
-    cache_dir as default_cache_dir,
     data_dir as default_data_dir,
 )
-from skim_this.history import HISTORY_FILE, HistoryEntry, ReportHistory, history_key
+from skim_this.history import HistoryEntry, ReportHistory, history_key
 from skim_this.llm import make_llm
 from skim_this.llm.base import LlmConfig
 from skim_this.llm.lazy import LazyLlm
 from skim_this.llm.providers import get_provider
 from skim_this.models import Report, Transcript, Content
+from skim_this.storage import STORE_FILE
 from skim_this.youtube import parse_video_id
 
 # ── 1. The request ──────────────────────────────────────────────────────────────
@@ -109,8 +110,9 @@ class SummaryRequest:
 
 
 def open_history(data_dir: Path | str | None = None) -> ReportHistory:
-    """The report history: the file ``HISTORY_FILE`` in *data_dir*, else in
-    the standard data folder (:func:`skim_this.config.data_dir`).
+    """The report history: the ``reports`` table of the one database
+    (``storage.STORE_FILE``) in *data_dir*, else in the standard data
+    folder (:func:`skim_this.config.data_dir`).
 
     The constructor does no I/O: the folders and the file appear on the
     first write, and a read when the file does not exist is a miss that
@@ -118,7 +120,7 @@ def open_history(data_dir: Path | str | None = None) -> ReportHistory:
     """
     if data_dir is None:
         data_dir = default_data_dir()
-    return ReportHistory(Path(data_dir) / HISTORY_FILE)
+    return ReportHistory(Path(data_dir) / STORE_FILE)
 
 
 def stored_report(
@@ -192,35 +194,36 @@ def remember(
 # ── 3. The YouTube cache ────────────────────────────────────────────────────────
 
 
-def open_cache(cache_dir: Path | str | None = None) -> YoutubeCache:
-    """The YouTube cache: the file ``YOUTUBE_FILE`` in *cache_dir*, else in
-    the standard cache folder (:func:`skim_this.config.cache_dir`).
+def open_cache(data_dir: Path | str | None = None) -> YoutubeCache:
+    """The YouTube cache: the ``videos``/``transcripts`` tables of the one
+    database (``storage.STORE_FILE``) in *data_dir*, else in the standard
+    data folder (:func:`skim_this.config.data_dir`).
 
     The constructor does no I/O: the folders and the file appear on the
     first write, and a read when the file does not exist is a miss that
     does not create it.
     """
-    if cache_dir is None:
-        cache_dir = default_cache_dir()
-    return YoutubeCache(Path(cache_dir) / YOUTUBE_FILE)
+    if data_dir is None:
+        data_dir = default_data_dir()
+    return YoutubeCache(Path(data_dir) / STORE_FILE)
 
 
 def youtube_fetchers(
-    cache_dir: Path | str | None = None,
+    data_dir: Path | str | None = None,
     *,
     refresh: bool = False,
     on_hit: Callable[[str], None] | None = None,
 ) -> tuple[Callable[[str], Content], Callable[[Content, str | None], Transcript]]:
     """The ``(fetch_metadata, fetch_transcript)`` pair of
     :func:`~skim_this.cache.cached_fetchers` over the ``YoutubeCache`` at
-    ``YOUTUBE_FILE`` in *cache_dir*, else in the standard cache folder
-    (:func:`skim_this.config.cache_dir`).
+    the one database (``storage.STORE_FILE``) in *data_dir*, else in the
+    standard data folder (:func:`skim_this.config.data_dir`).
 
     *refresh* never reads the cache — it always fetches — but still stores
     the result; *on_hit* is called with ``"metadata"`` or ``"transcript"``
     every time a value comes from the cache.
     """
-    cache = open_cache(cache_dir)
+    cache = open_cache(data_dir)
     return cached_fetchers(cache, refresh=refresh, on_hit=on_hit)
 
 
@@ -232,6 +235,7 @@ def start_llm(
     *,
     timeout: int = 120,
     think: bool = False,
+    cancel: threading.Event | None = None,
     make: Callable[..., object] | None = None,
 ) -> LazyLlm:
     """Build the LLM in a background thread (a :class:`LazyLlm`).
@@ -241,7 +245,9 @@ def start_llm(
     in this module when this function is called, so a stand-in can replace
     it.  ``think=True`` and ``max_tokens=settings.max_tokens`` are added to
     the build call only when set, so a stand-in *make* that takes only the
-    settings keeps working.
+    settings keeps working; *cancel* — the job's Stop event, so pressing
+    Stop ends the build during the model load (user, 2026-12-10) — is
+    added the same way, only when given.
 
     The placeholder config (shown while loading) includes the provider,
     the model (or ``(resolving…))``), the base URL (or the provider's
@@ -256,6 +262,8 @@ def start_llm(
             extra["think"] = True
         if settings.max_tokens is not None:
             extra["max_tokens"] = settings.max_tokens
+        if cancel is not None:
+            extra["cancel"] = cancel
         return builder(
             settings.provider,
             settings.model,

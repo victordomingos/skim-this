@@ -16,7 +16,34 @@
 // the events into; every text goes through textContent, never as HTML.
 
 const meta = document.querySelector('meta[name="skim-token"]');
-const token = meta ? meta.content : "";
+let token = meta ? meta.content : "";
+
+// A server restart rotates the token (only non-GET requests are checked),
+// so a tab opened before the restart gets 403 on every mutating request
+// while GETs keep working — the rerun said "Could not start the summary"
+// (user, 2026-12-11).  One silent retry with the fresh token read from the
+// page recovers the tab; the hard refresh stays the fallback.
+const _fetch = typeof window !== "undefined" && window.fetch
+  ? window.fetch.bind(window) : null;
+if (_fetch) {
+  window.fetch = function (input, init) {
+    return _fetch(input, init).then((resp) => {
+      if (resp.status !== 403) return resp;
+      const url = typeof input === "string" ? input : (input && input.url) || "";
+      if (!url.startsWith("/api/")) return resp;
+      return _fetch("/", {}).then((r) => r.text()).then((html) => {
+        // Tolerates escaped quotes: the page may arrive as JSON-escaped text.
+        const m = html.match(/name=\\?"skim-token\\?"\s+content=\\?"([^"\\]+)\\?"/);
+        if (m) token = m[1];
+        if (init && init.headers && typeof init.headers === "object" &&
+            typeof init.headers.set !== "function") {
+          init.headers["X-Skim-Token"] = token;
+        }
+        return _fetch(input, init);
+      }).catch(() => resp);
+    });
+  };
+}
 
 // 12l: the band's buttons carry the liquid lens only where the engine
 // accepts url() filters in backdrop-filter (setting an invalid value is
@@ -111,6 +138,91 @@ const sectionsBox = document.querySelector("#sections");
 const langSelect = document.querySelector("#lang");
 const sizeSelect = document.querySelector("#size");
 const questionsInput = document.querySelector("#questions");
+
+// The Length ruler (user, 2026-12-11: "controlo tipo régua"): a custom
+// slider — track, fill and thumb are positioned by the SAME percentage as
+// the tick labels, so a label sits exactly under its stop (the native range
+// insets its thumb by half its width and the labels never lined up).  Drag,
+// click and arrow keys work; the hidden select carries the value the body
+// reads.
+const sizeRuler = document.querySelector("#size-ruler");
+const sizeFill = document.querySelector("#size-fill");
+const sizeThumb = document.querySelector("#size-thumb");
+const sizeTicks = document.querySelector("#size-ticks");
+let sizeCodes = [];  // the choices' codes: the ruler's stops
+
+function sizePct(i) {
+  return sizeCodes.length > 1 ? (i / (sizeCodes.length - 1)) * 100 : 0;
+}
+
+function buildSizeRuler() {
+  if (!sizeTicks || !sizeRuler) return;
+  sizeTicks.replaceChildren();
+  sizeCodes.forEach((code, i) => {
+    const t = document.createElement("span");
+    t.textContent = code.toUpperCase();
+    t.dataset.index = String(i);
+    t.style.left = sizePct(i) + "%";
+    t.addEventListener("click", () => {
+      sizeSelect.value = code;
+      syncSizeRuler();
+    });
+    sizeTicks.appendChild(t);
+  });
+  sizeRuler.setAttribute("aria-valuemax", String(Math.max(0, sizeCodes.length - 1)));
+  syncSizeRuler();
+}
+
+function syncSizeRuler() {
+  if (!sizeRuler || !sizeTicks) return;
+  const idx = Math.max(0, sizeCodes.indexOf(sizeSelect.value));
+  const pct = sizePct(idx);
+  if (sizeFill) sizeFill.style.width = pct + "%";
+  if (sizeThumb) sizeThumb.style.left = pct + "%";
+  for (const t of Array.from(sizeTicks.children)) {
+    t.classList.toggle("active", t.dataset.index === String(idx));
+  }
+  sizeRuler.setAttribute("aria-valuenow", String(idx));
+  sizeRuler.setAttribute("aria-valuetext", sizeCodes[idx] ? sizeCodes[idx].toUpperCase() : "");
+}
+
+function setSizeFromX(clientX) {
+  const track = sizeRuler && sizeRuler.querySelector(".size-track");
+  if (!track || !sizeCodes.length) return;
+  const rect = track.getBoundingClientRect();
+  const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  const code = sizeCodes[Math.round(ratio * (sizeCodes.length - 1))];
+  if (code && code !== sizeSelect.value) {
+    sizeSelect.value = code;
+    syncSizeRuler();
+  }
+}
+
+if (sizeRuler) {
+  sizeRuler.addEventListener("pointerdown", (e) => {
+    setSizeFromX(e.clientX);
+    const move = (ev) => setSizeFromX(ev.clientX);
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  });
+  sizeRuler.addEventListener("keydown", (e) => {
+    const idx = Math.max(0, sizeCodes.indexOf(sizeSelect.value));
+    let next = null;
+    if (e.key === "ArrowRight" || e.key === "ArrowUp") next = Math.min(sizeCodes.length - 1, idx + 1);
+    else if (e.key === "ArrowLeft" || e.key === "ArrowDown") next = Math.max(0, idx - 1);
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = sizeCodes.length - 1;
+    if (next !== null) {
+      e.preventDefault();
+      sizeSelect.value = sizeCodes[next];
+      syncSizeRuler();
+    }
+  });
+}
 // Task 16: new tab elements
 // Refresh checkboxes: "ignore the stored report" (all sources) and
 // "refetch the source" (web sources only, hidden on the text/file tabs).
@@ -133,12 +245,18 @@ const reportSection = report;  // alias for setPhase
 const reportHint = document.querySelector("#report-hint");
 const reportTitleBar = document.querySelector("#report-title-bar");
 const reportRerun = document.querySelector("#report-rerun");
+const reportDiscard = document.querySelector("#report-discard");
 const reportCopyMd = document.querySelector("#report-copy-md");
 const reportCopyFeedback = document.getElementById("report-copy-feedback");
 
 // A stored chat is not a report: opening one hides the report chrome (title
 // bar, tabs) — the conversation is the only content (user, 2026-12-06).
 let viewingStoredChat = false;
+
+// The stored report/chat row currently displayed in the main column (user,
+// 2026-12-08): the row keeps a "frozen glass" highlight until the user opens
+// a different item or starts a new run / new chat / rerun.
+let activeStoredKey = null;
 
 // Sidebar toggle button (header) and the column it controls.
 const sidebarToggle = document.querySelector("#sidebar-toggle");
@@ -438,7 +556,8 @@ function drawFormalityScale(dim) {
 
   const name = document.createElement("span");
   name.className = "scale-name";
-  name.textContent = "Formality";
+  // 5d: the localized name from view.js; the English one is the fallback.
+  name.textContent = f.name || "Formality";
   formDiv.appendChild(name);
 
   const ol = document.createElement("ol");
@@ -891,13 +1010,12 @@ function draw() {
   chapterMap = new Map();  // rebuild on every update (refs are recreated).
   const blocks = SkimView.blocks(state);
   const blocksPerSection = categorizeBlocks(state, blocks);
-  renderReportTabs(blocksPerSection);
-  renderResultBlocks(state, blocks);
 
-  // Update section versions for unread tracking.  Content that lands on
-  // the ACTIVE tab is being looked at, so it is marked read as it arrives:
-  // the blue dot is only for content generated in a different tab (user,
-  // 2026-12-03).
+  // Update section versions for unread tracking BEFORE the panels render, so
+  // a dot shows in the same draw the content lands (rendering first left the
+  // dot one event behind).  Content that lands on the ACTIVE tab is being
+  // looked at, so it is marked read as it arrives: the blue dot is only for
+  // content generated in a different tab (user, 2026-12-03).
   const tabNames = ["summary", "chapters", "analysis", "chat"];
   for (const tabName of tabNames) {
     const current = (blocksPerSection.sections[tabName] || []).length;
@@ -906,6 +1024,9 @@ function draw() {
       if (tabName === activeReportTab) lastViewedVersions[tabName] = current;
     }
   }
+
+  renderReportTabs(blocksPerSection);
+  renderResultBlocks(state, blocks);
 
   const isBusy = jobId !== null && !SkimView.finished(state);
   report.classList.toggle("busy", isBusy);
@@ -920,6 +1041,9 @@ function draw() {
   if (reportRerun) {
     reportRerun.hidden = result.firstChild === null;
   }
+  if (reportDiscard) {
+    reportDiscard.hidden = result.firstChild === null;
+  }
   // Hide copy feedback when starting a new run.
   if (reportCopyFeedback) {
     reportCopyFeedback.classList.remove("visible");
@@ -928,14 +1052,13 @@ function draw() {
   // active and not finished: draw() is where every state change settles
   // (including a finished run or a stored report opened from history).
   updateHeaderPending();
-  // Update chat empty state: hide hint, show bubbles container when messages exist.
-  if (chatHint) {
-    const hasChatMessages = state.chatMessages && state.chatMessages.length > 0;
-    chatHint.hidden = hasChatMessages;
-  }
-  if (chatMessages) {
-    chatMessages.hidden = state.chatMessages.length === 0;
-  }
+  // Update chat empty state: the conversation (initial questions + follow-ups)
+  // is one container (#chat-messages, user 2026-12-11); the hint only when
+  // there is nothing to show.
+  const hasConversation = initialMessages(state).length > 0 ||
+      (state.chatMessages && state.chatMessages.length > 0);
+  if (chatHint) chatHint.hidden = hasConversation;
+  if (chatMessages) chatMessages.hidden = !hasConversation;
   // Update save button state when chat messages change.
   updateSaveButton();
   // Delegate chapter clicks to sendChat (no DOM change — tests check HTML).
@@ -1196,7 +1319,7 @@ function categorizeBlocks(state, blocks) {
         }
         break;
       case "chapters":
-        if (k === "chapter" || k === "text") {
+        if (k === "chapter" || k === "text" || k === "chapter-notice") {
           sections.chapters.push(block);
         }
         break;
@@ -1226,8 +1349,15 @@ function renderReportTabs({ sections }) {
     const tabBtn = document.getElementById("report-tab-" + tabName);
     if (!panel || !tabBtn) continue;
 
-    const tabBlocks = sections[tabName] || [];
+    // The chat tab renders no block nodes: the conversation (initial
+    // questions + follow-ups) is one list in #chat-messages below (user,
+    // 2026-12-11 — the questions used to sit pinned in a separate wrap).
+    const tabBlocks = tabName === "chat" ? [] : (sections[tabName] || []);
     const panelNodes = [];
+    // The chapter summary (the text block view.js emits right after a
+    // chapter) joins the chapter's title column instead of being its own
+    // full-width block, so it lines up with the title (user, 2026-12-11).
+    let lastChapterBody = null;
 
     for (const block of tabBlocks) {
       const el = document.createElement("div");
@@ -1255,10 +1385,41 @@ function renderReportTabs({ sections }) {
             time.className = "time";
             time.textContent = block.text.slice(0, i);
             parent.appendChild(time);
-            const t = document.createElement("span");
+            // 9a: the title links to the timestamp, like the CLI's line;
+            // 9g: the duration sits beside it; 6c: a translated title shows
+            // the original as a subtle line.  The title lives in its own
+            // column so the original stays aligned under the translated one
+            // (user, 2026-12-11).
+            const body = document.createElement("div");
+            body.className = "ch-body";
+            const line = document.createElement("div");
+            line.className = "ch-line";
+            let t;
+            if (block.href) {
+              t = document.createElement("a");
+              t.href = block.href;
+              t.target = "_blank";
+              t.rel = "noopener noreferrer";
+            } else {
+              t = document.createElement("span");
+            }
             t.className = "ch-title";
             t.textContent = block.text.slice(i + 1);
-            parent.appendChild(t);
+            line.appendChild(t);
+            if (block.dur) {
+              const d = document.createElement("span");
+              d.className = "ch-dur";
+              d.textContent = "(" + block.dur + ")";
+              line.appendChild(d);
+            }
+            body.appendChild(line);
+            if (block.original) {
+              const o = document.createElement("span");
+              o.className = "ch-original";
+              o.textContent = block.original;
+              body.appendChild(o);
+            }
+            parent.appendChild(body);
             if (SkimView.finished(state) && state.content && state.content.video_id) {
               chapterMap.set(el, ++_chapterIdx);
             }
@@ -1275,10 +1436,20 @@ function renderReportTabs({ sections }) {
       if (block.kind === "analysis") {
         panelNodes.push(drawAnalysis(block));
       } else if (block.kind === "pace") {
-        panelNodes.push(drawPace(block));
+        // The chart joins the Rhythm card (user, 2026-12-11: "combinar
+        // ritmo e o gráfico") — the timeline visualises the rhythm
+        // dimension.  Without a rhythm card it falls back to the group's
+        // slot; without a group it stands alone after the heading.
+        const fig = drawPace(block);
+        const group = panelNodes.filter((n) => n._pace).pop();
+        const rhythm = group ? group.querySelector("section.dimension.rhythm") : null;
+        if (rhythm) rhythm.appendChild(fig);
+        else if (group) group._pace.appendChild(fig);
+        else panelNodes.push(fig);
       } else if (block.kind === "chapter") {
-        fill(el);  // chapter: time + title + thumbnail
+        fill(el);  // chapter: time + title column (+ thumbnail)
         panelNodes.push(el);
+        lastChapterBody = el.querySelector(".ch-body");
       } else if (block.kind === "question") {
         // Form-submitted question: render as user bubble (in chat tab).
         const bubble = document.createElement("div");
@@ -1431,21 +1602,19 @@ function renderReportTabs({ sections }) {
         }
         card.appendChild(info);
         panelNodes.push(card);
+      } else if (block.kind === "text" && lastChapterBody) {
+        // A chapter's summary: render it inside the chapter's title column
+        // (aligned with the title), not as a separate full-width block.
+        const p = document.createElement("div");
+        p.className = "ch-summary";
+        p.textContent = block.text;
+        lastChapterBody.appendChild(p);
+        lastChapterBody = null;
       } else {
+        lastChapterBody = null;
         fill(el);
         panelNodes.push(el);
       }
-    }
-
-    // Chat tab: wrap the bubbles in the shared .chat-bubbles container so
-    // the align-self (user right / assistant left) applies — the panel
-    // itself is not a flex column (user screenshot, 2026-12-02).
-    if (tabName === "chat" && panelNodes.length) {
-      const wrap = document.createElement("div");
-      wrap.className = "chat-bubbles";
-      wrap.append(...panelNodes);
-      panelNodes.length = 0;
-      panelNodes.push(wrap);
     }
 
     panel.replaceChildren(...panelNodes);
@@ -1471,9 +1640,16 @@ function renderReportTabs({ sections }) {
     if (tabName === "chapters" && panelNodes.length === 0 &&
         state.terminal && state.terminal.type === "done") {
       const hasChapters = state.chapters && state.chapters.length > 0;
-      const reportHasChapters = state.report && state.report.chapters && state.report.chapters.length > 0;
-      const sections = (state.report && state.report.sections) || [];
-      const chaptersRequested = sections.includes("chapters");
+      const reportChapters = state.report ? state.report.chapters : undefined;
+      const reportHasChapters = !!(reportChapters && reportChapters.length);
+      // The report carries chapters as [] when the stage ran and the source
+      // had none, and as null when chapters were never requested (Report.
+      // chapters defaults to None).  report.sections is NOT a field of the
+      // report (it lives on the history entry), so the field is the only
+      // reliable signal: a zero-chapter report used to say "Chapters were
+      // not requested" and its button resumed to nothing, forever (user,
+      // 2026-12-11).
+      const chaptersRequested = Array.isArray(reportChapters);
 
       if (!chaptersRequested && !hasChapters && !reportHasChapters) {
         const emptyDiv = document.createElement("div");
@@ -1486,6 +1662,18 @@ function renderReportTabs({ sections }) {
         btn.textContent = "Request Chapter Summaries";
         btn.addEventListener("click", () => requestChapterSummaries());
         emptyDiv.appendChild(btn);
+        panel.appendChild(emptyDiv);
+      } else if (chaptersRequested && !hasChapters && !reportHasChapters) {
+        // The cause matters (user, 2026-12-11): a chapterless music video
+        // with no transcript never reaches detection, while a transcript that
+        // yields no sections is a detection outcome.
+        const emptyDiv = document.createElement("div");
+        emptyDiv.className = "chapters-empty";
+        const p = document.createElement("p");
+        p.textContent = (state.report && state.report.transcript)
+          ? "This video has no chapters."
+          : "This video has no transcript, so there were no chapters or sections to make.";
+        emptyDiv.appendChild(p);
         panel.appendChild(emptyDiv);
       }
     }
@@ -1513,30 +1701,44 @@ function renderReportTabs({ sections }) {
       }
     }
 
-    // Update unread indicator.
-    if (sectionVersions[tabName] > lastViewedVersions[tabName]) {
+    // Update unread indicator (only for a live run: dotsLive).
+    if (dotsLive && sectionVersions[tabName] > lastViewedVersions[tabName]) {
       try { tabBtn.setAttribute("data-unread", "true"); } catch (_) { /* harness may not support it */ }
     } else {
       try { tabBtn.removeAttribute("data-unread"); } catch (_) { /* harness may not support it */ }
     }
   }
 
-  // Render chat messages into the chat-bubbles container (visible in the chat section).
+  // Shimmer on the tab whose stage is generating (user, 2026-12-11, 8c):
+  // the mockup's data-shimmer bar, set per stage and cleared on end/done.
+  const shimmerTab = shimmerStage ? (STAGE_TAB[shimmerStage] || null) : null;
+  for (const name of tabNames) {
+    const btn = document.getElementById("report-tab-" + name);
+    if (!btn) continue;
+    if (name === shimmerTab) btn.setAttribute("data-shimmer", "true");
+    else btn.removeAttribute("data-shimmer");
+  }
+
+  // Render the conversation into #chat-messages: the report's initial
+  // questions first, then the follow-ups (user, 2026-12-11: one container,
+  // one scroll — the questions used to sit pinned in a wrap above).
   if (chatMessages) {
     const chatNodes = [];
-    for (const msg of state.chatMessages) {
+    const pushBubble = (role, text, partial) => {
       const bubble = document.createElement("div");
-      bubble.className = "chat-bubble " + (msg.role === "user" ? "chat-user" : "chat-assistant");
-      if (msg._partial && msg.role === "assistant") {
+      bubble.className = "chat-bubble " + (role === "user" ? "chat-user" : "chat-assistant");
+      if (partial) {
         // Partial (streaming) assistant message: show partial text.
-        renderMarkdownInto(bubble, msg.text || "");
-      } else if (msg.role === "user") {
-        bubble.textContent = msg.text;
+        renderMarkdownInto(bubble, text || "");
+      } else if (role === "user") {
+        bubble.textContent = text;
       } else {
-        renderMarkdownInto(bubble, msg.text);
+        renderMarkdownInto(bubble, text);
       }
       chatNodes.push(bubble);
-    }
+    };
+    for (const msg of initialMessages(state)) pushBubble(msg.role, msg.text, false);
+    for (const msg of state.chatMessages) pushBubble(msg.role, msg.text, !!msg._partial);
     chatMessages.replaceChildren(...chatNodes);
   }
 }
@@ -1544,6 +1746,17 @@ function renderReportTabs({ sections }) {
 // Unread tracking: version counter per tab and last viewed version.
 let sectionVersions = { summary: 0, chapters: 0, analysis: 0, chat: 0 };
 let lastViewedVersions = { summary: 0, chapters: 0, analysis: 0, chat: 0 };
+// Unread dots only track a live run (user, 2026-12-11, step 6/8b): content
+// loaded from history never dots a tab.  Shimmer marks the tab whose stage
+// is generating right now (8c, the mockup's data-shimmer bar).
+let dotsLive = false;
+let shimmerStage = null;
+const STAGE_TAB = {
+  summary: "summary", keypoints: "summary", combined: "summary",
+  chapters: "chapters", chapter: "chapters",
+  analysis: "analysis",
+  question: "chat",
+};
 let activeReportTab = "summary";  // current report tab.
 
 // ── tabs (task 15) ────────────────────────────────────────────────────────────
@@ -1666,6 +1879,7 @@ function setPhase(phase) {
       sectionVersions[name] = 0;
       lastViewedVersions[name] = 0;
     }
+    dotsLive = false;  // the form phase has no run to track dots for
     // Back to the summary tab (buttons, panels and unread included).
     setReportTab("summary");
     // Show YouTube tab content (the URL input/label)
@@ -1695,6 +1909,9 @@ function setPhase(phase) {
     reportSection.hidden = false;
     reportSection.classList.add("busy");
     parkChatInSection();
+    // The tabs are there while the run streams (user, 2026-12-11: they only
+    // appeared at "Ready"): the panels fill as the sections arrive.
+    if (reportTabBar) reportTabBar.hidden = false;
   } else if (phase === "report") {
     runForm.hidden = true;
     reportSection.hidden = false;
@@ -1782,6 +1999,10 @@ if (newChatBtn) {
     chatReportKey = null;
     chatVideoId = null;
     chatJobId = null;
+    // A new chat leaves the stored report behind (user, 2026-12-08):
+    // the row highlight goes with it.
+    activeStoredKey = null;
+    markActiveStoredRow();
     if (chatSend) chatSend.disabled = false;
     updateChatButtons();
     // Focus the chat input.
@@ -1797,6 +2018,46 @@ syncRefreshSourceVisibility();
 
 const reportTabBar = document.querySelector("#report-tab-bar");
 const reportPanels = document.querySelector("#report-panels");
+
+/** Bring an existing conversation to its latest message (user, 2026-12-10):
+ *  opening a chat page — the report's Chat tab or a stored chat — must show
+ *  the newest message at the bottom, not the oldest at the top.  Streaming
+ *  scrolls per token (sendChat); an opened conversation never got that
+ *  treatment: the panels render while hidden, and showing one leaves its
+ *  scroll at the top.  The conversation is one container (#chat-messages —
+ *  the initial questions joined it, user 2026-12-11, so the whole thread
+ *  scrolls together); a narrow layout scrolls the page itself, so the
+ *  section comes into view. */
+function scrollChatToBottom() {
+  if (chatMessages && !chatMessages.hidden) {
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
+  if (chatSection && !chatSection.hidden &&
+      typeof chatSection.scrollIntoView === "function") {
+    chatSection.scrollIntoView({ behavior: "auto", block: "end" });
+  }
+}
+
+/** The report's initial questions as the start of the conversation (user,
+ *  2026-12-11): they used to sit pinned in a separate .chat-bubbles wrap
+ *  above the scrolling conversation — "two fixed messages" that never joined
+ *  the scroll.  They are the conversation's first messages now, rendered
+ *  into #chat-messages before the follow-ups.  A stored report carries
+ *  ``report.questions`` ({question, answer}); a live run ``state.questions``
+ *  ({question, text}). */
+function initialMessages(state) {
+  const qs = (state.report && state.report.questions) || state.questions || [];
+  const out = [];
+  for (const q of qs) {
+    if (!q) continue;
+    const question = typeof q === "string" ? q.trim()
+      : (q.question ? String(q.question).trim() : "");
+    if (question) out.push({ role: "user", text: question });
+    const answer = (q && typeof q === "object") ? (q.answer || q.text) : "";
+    if (answer && String(answer).trim()) out.push({ role: "assistant", text: String(answer) });
+  }
+  return out;
+}
 
 /** Switch the report to *section*: syncs ``activeReportTab``, the tab
  *  buttons, the panels and the unread markers.  Shared by the tab click
@@ -1838,6 +2099,9 @@ function setReportTab(section) {
   lastViewedVersions[section] = sectionVersions[section];
   const tabBtn = document.getElementById("report-tab-" + section);
   if (tabBtn) tabBtn.removeAttribute("data-unread");
+  // An opened conversation lands on its latest message (user, 2026-12-10):
+  // the chat tab shows the conversation its panels already rendered.
+  if (section === "chat") scrollChatToBottom();
 }
 
 /** Switch the report to the chat tab (used by quick links and sendChat). */
@@ -1858,32 +2122,138 @@ if (reportTabBar) {
 }
 
 // ── Draw the analysis block: a grid of dimension cards.
+// 2026-12-11: the two text-only cards get small visual anchors — an inline
+// SVG glyph beside the name, a meter for the clarity level, a badge for the
+// closure.  Icons are drawn with createElementNS (no icon fonts, CSP-safe),
+// the same way the pace chart and the rename pencil are.
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const NAME_GLYPHS = {
+  structure: [
+    ["circle", { cx: 3, cy: 8, r: 1.8, fill: "currentColor" }],
+    ["circle", { cx: 8, cy: 8, r: 1.8, fill: "currentColor" }],
+    ["circle", { cx: 13, cy: 8, r: 1.8, fill: "currentColor" }],
+    ["path", { d: "M5 8 H6 M10 8 H11", stroke: "currentColor", "stroke-width": "1.6" }],
+  ],
+  clarity: [
+    ["path", { d: "M2.5 3 H13.5 V11 H7 L4 14 V11 H2.5 Z", fill: "none",
+               stroke: "currentColor", "stroke-width": "1.6", "stroke-linejoin": "round" }],
+    ["path", { d: "M5 6 H11 M5 8.5 H9", stroke: "currentColor", "stroke-width": "1.4" }],
+  ],
+};
+
+const CLOSURE_GLYPHS = {
+  delivers: [["path", { d: "M3 7.5 L6 10.5 L11 4", fill: "none", stroke: "currentColor",
+                        "stroke-width": "2", "stroke-linecap": "round",
+                        "stroke-linejoin": "round" }]],
+  partial: [
+    ["circle", { cx: 7, cy: 7, r: 4.5, fill: "none", stroke: "currentColor", "stroke-width": "1.6" }],
+    ["path", { d: "M7 2.5 A4.5 4.5 0 0 1 7 11.5 Z", fill: "currentColor" }],
+  ],
+  missing: [["path", { d: "M4 4 L10 10 M10 4 L4 10", fill: "none", stroke: "currentColor",
+                       "stroke-width": "2", "stroke-linecap": "round" }]],
+};
+
+function _shapesSvg(shapes, viewBox) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", viewBox);
+  svg.setAttribute("aria-hidden", "true");
+  for (const [tag, attrs] of shapes) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    svg.appendChild(el);
+  }
+  return svg;
+}
+
+function nameGlyph(key) {
+  const shapes = NAME_GLYPHS[key];
+  if (!shapes) return null;
+  const svg = _shapesSvg(shapes, "0 0 16 16");
+  svg.setAttribute("class", "dimension-glyph");
+  return svg;
+}
+
+function closureBadge(kind) {
+  const shapes = CLOSURE_GLYPHS[kind];
+  if (!shapes) return null;
+  const span = document.createElement("span");
+  span.className = "closure-badge " + kind;
+  span.appendChild(_shapesSvg(shapes, "0 0 14 14"));
+  return span;
+}
+
 function drawAnalysis(block) {
   const div = document.createElement("div");
   div.className = "analysis";
   div.setAttribute("role", "group");
   div.setAttribute("aria-label", block.text);
 
-  // Track pace blocks to append after the dimension cards.
+  // Track pace blocks to append after the dimension cards: the slot spans
+  // the group's row (CSS .pace-slot); renderReportTabs moves the figure
+  // it built from the pace block in here.
   div._pace = document.createElement("div");
+  div._pace.className = "pace-slot";
 
   for (const dim of block.dimensions) {
     const section = document.createElement("section");
     const cardClass = "dimension " + dim.name.toLowerCase();
     section.className = cardClass;
 
-    // dimension-name
+    // dimension-name (5d: the localized title when the dictionary has one;
+    // 2026-12-11: a small glyph beside the two text-only dimension names)
     const h3 = document.createElement("h3");
     h3.className = "dimension-name";
-    h3.textContent = dim.name;
+    const glyph = nameGlyph(dim.name.toLowerCase());
+    if (glyph) h3.appendChild(glyph);
+    h3.appendChild(document.createTextNode(dim.title || dim.name));
     section.appendChild(h3);
+
+    // 2026-12-11: the structure card carries the video's plan as an ordered
+    // list (view.js `outline`) — the moves in order, like a table of contents.
+    if (dim.outline && dim.outline.length) {
+      const ol = document.createElement("ol");
+      ol.className = "outline";
+      for (const move of dim.outline) {
+        const li = document.createElement("li");
+        li.textContent = move;
+        ol.appendChild(li);
+      }
+      section.appendChild(ol);
+    }
+
+    // 2026-12-11: the clarity level as a four-segment meter (filled up to
+    // the level: very clear 4 … unclear 1).
+    if (dim.meter) {
+      const meter = document.createElement("div");
+      meter.className = "level-meter";
+      meter.setAttribute("role", "img");
+      meter.setAttribute("aria-label", "Clarity: " + dim.meter + " of 4");
+      for (let i = 0; i < 4; i++) {
+        const seg = document.createElement("span");
+        if (i < dim.meter) seg.className = "on";
+        meter.appendChild(seg);
+      }
+      section.appendChild(meter);
+    }
 
     // Make the entire dimension card clickable for follow-up (no DOM change — tests check HTML).
     const dimName = dim.name;
     section.addEventListener("click", () => {
       // Switch to the chat tab (chat is now inside the chat panel).
+      // The question names the concept and rides the report's language,
+      // drawn from the per-language variants (view.js; user, 2026-12-11).
       switchToChatTab();
-      chatInput.value = "Can you elaborate on the " + dimName + "?";
+      let q = SkimView.elaborateQuestion(dimName.toLowerCase(), state.reportLang) ||
+        ("Can you elaborate on the " + dimName + "?");
+      // 2026-12-11: the pacing question carries the number the chart shows,
+      // so the answer starts from the same figure the card displays.
+      if (dimName.toLowerCase() === "rhythm" && state.pace &&
+          typeof state.pace.average === "number") {
+        const fact = SkimView.paceFact(state.reportLang, state.pace.average);
+        if (fact) q += " " + fact;
+      }
+      chatInput.value = q;
       chatSend.click();
     });
 
@@ -1895,11 +2265,14 @@ function drawAnalysis(block) {
     const formScale = drawFormalityScale(dim);
     if (formScale) section.appendChild(formScale);
 
-    // summary
+    // summary (2026-12-11: the structure card's closure rides a badge —
+    // ✓ delivers / ◐ partial / ✗ missing, in ok/warn/danger)
     if (dim.summary) {
       const p = document.createElement("p");
       p.className = "summary";
-      p.textContent = dim.summary;
+      const badge = dim.closure ? closureBadge(dim.closure) : null;
+      if (badge) p.appendChild(badge);
+      p.appendChild(document.createTextNode(dim.summary));
       section.appendChild(p);
     }
 
@@ -1911,13 +2284,33 @@ function drawAnalysis(block) {
       section.appendChild(p);
     }
 
-    // chips
+    // chips (2026-12-12: the feature chips — pacing devices and tone features —
+    // are clickable: they ask for a one-sentence description and one or two
+    // examples from the video, instead of the card's generic question)
     if (dim.chips && dim.chips.length) {
       const ul = document.createElement("ul");
       ul.className = "chips";
       for (const chip of dim.chips) {
         const li = document.createElement("li");
         li.textContent = chip;
+        if (dim.chipAsk) {
+          li.className = "chip-ask";
+          li.setAttribute("role", "button");
+          li.tabIndex = 0;
+          const ask = () => {
+            // stopPropagation: the card's own click would send its generic
+            // dimension question instead of the chip's.
+            switchToChatTab();
+            chatInput.value = SkimView.deviceQuestion(chip, state.reportLang) ||
+              ('What is "' + chip + '"? Describe it in one sentence, then give ' +
+               "one or two examples of it in the video.");
+            chatSend.click();
+          };
+          li.addEventListener("click", (ev) => { ev.stopPropagation(); ask(); });
+          li.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); ask(); }
+          });
+        }
         ul.appendChild(li);
       }
       section.appendChild(ul);
@@ -2028,6 +2421,7 @@ function attach(id, keepState, adopted) {
   if (source) source.close();
   jobId = id;
   adoptedFinished = adopted === true;
+  dotsLive = true;  // unread dots track this run's content (step 6/8b)
   if (keepState) {
     // A resume: keep the on-screen report instead of blanking it; clear the
     // terminal so the new stream is not treated as already finished. Seed the
@@ -2083,8 +2477,16 @@ function attach(id, keepState, adopted) {
         updateHeaderPending();
       } else if (data.type === "stage_start" || data.type === "stage_end") {
         pendingStreaming = false;
-        if (data.type === "stage_start") pendingStageStarted = true;
+        if (data.type === "stage_start") {
+          pendingStageStarted = true;
+          shimmerStage = data.stage;
+        } else {
+          shimmerStage = null;
+        }
         updateHeaderPending();
+      }
+      if (data.type === "done" || data.type === "error" || data.type === "cancelled") {
+        shimmerStage = null;
       }
       // Track video_id and report_key for chat follow-ups.
       if (data.type === "metadata" && data.video_id) {
@@ -2296,8 +2698,8 @@ function togglePending() {
 
 // The header pill's ⏹ is the single global Stop control.  It is wired here
 // (addEventListener) rather than with an inline onclick, which the page's
-// Content-Security-Policy (default-src 'self', no 'unsafe-inline') would block
-// silently — the reason the button previously did nothing.
+// script-src (strict — no 'unsafe-inline') would block silently — the reason
+// the button previously did nothing.
 if (pendingCancel) {
   pendingCancel.addEventListener("click", () => togglePending());
 }
@@ -2406,6 +2808,10 @@ runForm.addEventListener("submit", (event) => {
   event.preventDefault();
   runStatus.textContent = "";
   viewingStoredChat = false;  // a new run is a report, chrome and all
+  // A new run replaces whatever stored report was on screen (user,
+  // 2026-12-08): the row highlight goes with it.
+  activeStoredKey = null;
+  markActiveStoredRow();
   setPhase("busy");
 
   // Capture the original source text (first thing user submitted)
@@ -2874,27 +3280,29 @@ if (chatStop) {
   });
 }
 
-// Chat Restart button: clear the conversation for this report
+// Clear chat button (2026-12-12, user request): delete this report's
+// conversation — confirm first, and only the conversation goes: the open
+// report stays on screen (the old reset wiped the whole view with it).
 if (chatRestart) {
   chatRestart.addEventListener("click", () => {
     if (!chatReportKey) return;
+    if (!confirm("Clear the chat? This deletes the conversation.")) return;
     fetch("/api/chat/reset", {
       method: "POST",
       headers: { "X-Skim-Token": token, "Content-Type": "application/json" },
       body: JSON.stringify({ report_key: chatReportKey }),
     })
       .then(() => {
-        // Clear local state for this report
-        state = SkimView.initial();
+        state = { ...state, chatMessages: [] };
         chatHasQuestions = false;
         chatJobId = null;
         updateChatButtons();
         chatRestart.disabled = true;
-        chatHint.textContent = "Conversation restarted. Ask a new question.";
+        chatHint.textContent = "Chat cleared. Ask a new question.";
         draw();
       })
       .catch(() => {
-        chatHint.textContent = "Could not restart the conversation.";
+        chatHint.textContent = "Could not clear the chat.";
       });
   });
 }
@@ -2955,10 +3363,49 @@ function updateSaveButton() {
 // can adjust and submit a new summary.
 if (reportRerun) {
   reportRerun.addEventListener("click", () => {
+    // Rerun is a fresh run: the stored row's highlight goes with it
+    // (user, 2026-12-08).
+    activeStoredKey = null;
+    markActiveStoredRow();
     setPhase("form");
     // Scroll the form to the top so the user sees it immediately.
     const form = document.querySelector("#run");
     if (form) form.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
+// Discard button (2026-12-12, user request): delete the open report from
+// history.  Confirm first (it cannot be undone); on success the row leaves
+// the list and the view goes back to the fresh form.
+if (reportDiscard) {
+  reportDiscard.addEventListener("click", () => {
+    const key = chatReportKey;
+    if (!key) return;
+    const titleEl = document.getElementById("report-title");
+    const name = (titleEl && titleEl.textContent.trim()) || "this report";
+    if (!confirm("Discard \"" + name + "\"? This deletes it from history. This cannot be undone.")) return;
+    reportDiscard.disabled = true;
+    fetch("/api/history/delete", {
+      method: "POST",
+      headers: { "X-Skim-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({ keys: [key] }),
+    })
+      .then((r) => r.json().then((data) => ({ status: r.status, data: data })))
+      .then(({ status, data }) => {
+        reportDiscard.disabled = false;
+        if (status !== 200) {
+          alert(data.error || "Could not discard the report.");
+          return;
+        }
+        activeStoredKey = null;
+        markActiveStoredRow();
+        loadHistory();
+        if (newRunBtn) newRunBtn.click();  // the entry is gone: back to the form
+      })
+      .catch(() => {
+        reportDiscard.disabled = false;
+        alert("Could not discard the report.");
+      });
   });
 }
 
@@ -3224,6 +3671,7 @@ const historyToolbar = document.querySelector("#history-toolbar");
 const historySearch = document.querySelector("#history-search");
 const filterSource = document.querySelector("#filter-source");
 const filterModel = document.querySelector("#filter-model");
+const filterLang = document.querySelector("#filter-lang");
 const clearFiltersBtn = document.querySelector("#clear-filters");
 const selectAllBtn = document.querySelector("#select-all");
 const selectNoneBtn = document.querySelector("#select-none");
@@ -3236,6 +3684,19 @@ let editMode = false;
 // the blur they show) would vanish on every refresh.
 const GROUP_MODE_KEY = "skim-group-mode";
 let groupMode = localStorage.getItem(GROUP_MODE_KEY) === "1";
+// Which groups are collapsed (user, 2026-12-07): a Set of group keys, persisted
+// so a reload keeps the list as the user left it.  A key is dropped when its
+// group no longer exists (deleted report), so the Set never grows stale.
+const COLLAPSED_KEY = "skim-collapsed-groups";
+let collapsedGroups = new Set();
+try {
+  const raw = localStorage.getItem(COLLAPSED_KEY);
+  if (raw) collapsedGroups = new Set(JSON.parse(raw));
+} catch (e) { /* storage blocked or corrupt: start with none collapsed */ }
+function persistCollapsed() {
+  try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify(Array.from(collapsedGroups))); }
+  catch (e) { /* storage blocked: the collapse lasts this session only */ }
+}
 
 // The sidebar's top section (buttons, "Stored reports", search, filters)
 // is a sticky frosted band on desktop: the list scrolls under it (the
@@ -3246,7 +3707,6 @@ const sidebarTopEl = document.querySelector(".sidebar-top");
 if (sidebarTopEl && typeof ResizeObserver !== "undefined") {
   const publishSidebarTopHeight = () => {
     document.documentElement.style.setProperty("--sidebar-top-h", (sidebarTopEl.offsetHeight || 0) + "px");
-    syncStuckHeads();  // the heads' sticky offset changed with the band (user, 2026-12-05)
   };
   new ResizeObserver(publishSidebarTopHeight).observe(sidebarTopEl);
   publishSidebarTopHeight();
@@ -3255,7 +3715,9 @@ let selectedKeys = new Set();
 let searchFilter = "";  // current search text (compared in lowercase)
 let sourceFilter = "";  // "" = all; else a key prefix: youtube/webpage/text/file/chat
 let modelFilter = "";   // "" = all; else an exact model name
+let langFilter = "";     // "" = all; else an exact language code
 let modelOptions = [];  // the <option> nodes added to #filter-model
+let langOptions = [];   // the <option> nodes added to #filter-lang
 
 // The source kind of an entry: the prefix of its key ("youtube", "chat", …).
 function entrySourceKind(entry) {
@@ -3264,10 +3726,11 @@ function entrySourceKind(entry) {
   return colonIdx > 0 ? key.slice(0, colonIdx).toLowerCase() : "";
 }
 
-// An entry passes the live filters (search text + source + model).
+// An entry passes the live filters (search text + source + model + language).
 function entryMatches(entry) {
   if (sourceFilter && entrySourceKind(entry) !== sourceFilter) return false;
   if (modelFilter && (entry.model || "") !== modelFilter) return false;
+  if (langFilter && entryLangCode(entry) !== langFilter) return false;
   if (searchFilter) {
     const text = SkimView.entryText(entry).toLowerCase();
     if (text.indexOf(searchFilter.toLowerCase()) === -1) return false;
@@ -3299,14 +3762,58 @@ function languageName(code) {
 
 // The display label for a code: the full name when the choices are known,
 // the code itself otherwise (user, 2026-12-05: the metadata card should
-// say "Spanish", not "es").
+// say "Spanish", not "es").  Region-qualified codes (YouTube's tracks carry
+// e.g. "es-US"): the label is the language, not its region — the full name
+// when known, else the base code (user, 2026-12-11: "não devia ser só ES?").
 function languageLabel(code) {
   if (!code) return "";
-  return languageName(code) || code;
+  const base = code.split("-")[0];
+  return languageName(code) || languageName(base) || base;
+}
+
+// The language code an entry was produced in (user, 2026-12-10: the
+// language must always show): the request's own lang when stored, else the
+// code of its output language — every report stores one (the column is NOT
+// NULL, "English" by default), so no report row is language-less.  A chat
+// row has none: its "English" is the column default, not a record of the
+// conversation's language.  "" is the safeguard — nothing known: the row
+// shows no chip and no language filter matches it.
+function entryLangCode(entry) {
+  if (entry.lang) return entry.lang;
+  if (entrySourceKind(entry) === "chat") return "";
+  const out = (entry.output_language || "").trim();
+  if (!out || !langSelect) return "";
+  // The output language is stored as a full name ("English"): map it back
+  // to its code with the #lang choices so the chip and the filter stay
+  // codes.  A value that is already a code passes through.
+  for (const opt of langSelect.options) {
+    if (!opt.value) continue;
+    if (opt.value === out || opt.textContent === out) return opt.value;
+  }
+  return "";
 }
 
 // Section abbreviations for display.
 const SECTION_MAP = { summary: "s", keypoints: "k", chapters: "c", questions: "q", analysis: "a" };
+
+// The rename pencil as an inline SVG (user, 2026-12-10): the ✎ glyph
+// rendered mirrored and off-centre in the embedded WebKit; a stroked path
+// centred by the button's flexbox looks the same everywhere, tip at the
+// lower left — the app's reading direction, no flip needed.  The paint
+// (fill/stroke) lives in the stylesheet, like the pace chart's (the
+// colors-come-from-the-stylesheet rule).
+function renamePencil() {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "12");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", "M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z");
+  svg.appendChild(path);
+  return svg;
+}
 
 // 1i: the group's header — the source's title (the newest row's display
 // title, so a rename shows up here), the source's badge (the rows of the
@@ -3320,11 +3827,58 @@ function historyGroupHead(key, group) {
   li.className = "group-head";
   li.dataset.key = key;
   li.dataset.count = String(group.length);
+  // The head of the group that holds the report on screen lights up too
+  // (user, 2026-12-10); markActiveStoredRow keeps the class in sync when
+  // the open report changes without a re-render.
+  if (activeStoredKey && group.some((e) => e.key === activeStoredKey)) {
+    li.classList.add("group-active");
+  }
+  // Clicking the head folds/unfolds the group (user, 2026-12-08): the head
+  // itself is the toggle — no chevron (user, 2026-12-10: "remove a seta dos
+  // cabeçalhos").  Set in both modes; in flat mode there are no heads, so it
+  // never fires.
+  const toggleGroup = () => {
+    const wasCollapsed = collapsedGroups.has(key);
+    if (wasCollapsed) collapsedGroups.delete(key);
+    else collapsedGroups.add(key);
+    persistCollapsed();
+    // The open/close animation (user, 2026-12-07): the View Transitions
+    // crossfade when the browser has them; the plain re-render otherwise.
+    if (typeof document.startViewTransition === "function") {
+      document.startViewTransition(() => renderHistoryFromList());
+    } else {
+      renderHistoryFromList();
+    }
+    // Expanding shows the whole group at once (user, 2026-12-08): scroll so
+    // the head lands at the sticky line and every row is visible.
+    if (wasCollapsed) revealGroup(key);
+  };
+  li.addEventListener("click", toggleGroup);
+  if (groupMode) li.classList.add("group-toggleable");
   const first = group[0];
   const data = first.data || {};
   const isChatGroup = key === "chat";
   const full = isChatGroup ? "Chats"
     : ((data._user_title || first.title || first.channel || "").trim() || "(untitled)");
+  // The collapsed state is a class on the head (user, 2026-12-10: the
+  // chevron is gone, so the head itself carries the state the CSS keys on —
+  // the darker fill and the desktop margin-bottom) plus aria-expanded for
+  // the accessible name; only in group mode — a flat list has no groups.
+  if (groupMode) {
+    li.classList.toggle("collapsed", collapsedGroups.has(key));
+    li.setAttribute("aria-expanded", String(!collapsedGroups.has(key)));
+    // Keyboard parity with the chevron button this replaces (user,
+    // 2026-12-10): the head becomes a toggle button — focusable, and
+    // Enter/Space folds/unfolds the group.
+    li.setAttribute("role", "button");
+    li.tabIndex = 0;
+    li.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleGroup();
+      }
+    });
+  }
   if (editMode) {
     const cb = document.createElement("input");
     cb.type = "checkbox";
@@ -3350,86 +3904,85 @@ function historyGroupHead(key, group) {
   }
   const title = document.createElement("span");
   title.className = "group-title";
-  title.textContent = full.length > 60 ? full.slice(0, 60) + "…" : full;
+  // The title fits TWO lines at any width (user, 2026-12-08): the head is
+  // taller now — the title on top, the source and the count on their own
+  // line below (the user's layout: "[YouTube] · 1 report").  Long titles
+  // are cut with an ellipsis by the CSS clamp, not wrapped past two lines.
+  // The 60-char cap only applies when there is no CSS truncation (the test
+  // harness): in a browser the span itself ellipsizes.
+  const canEllipsize = typeof CSS !== "undefined" && CSS.supports
+    && CSS.supports("-webkit-line-clamp", "2");
+  title.textContent = (canEllipsize || full.length <= 120) ? full : full.slice(0, 120) + "…";
   li.title = full;  // the untruncated title on hover
-  li.appendChild(title);
+  // The title and the meta row (source badge + count) stack in a column
+  // (user, 2026-12-08): the count reads "· 1 report" / "· 2 reports"
+  // after the badge — the chats' group has no badge, so its meta is just
+  // the count.
+  const body = document.createElement("div");
+  body.className = "group-head-body";
+  body.appendChild(title);
+  const meta = document.createElement("div");
+  meta.className = "group-head-meta";
   // The source's badge, carried by the header instead of repeated on every
   // row (user, 2026-12-04): the rows of the group drop theirs (below).
-  // The chats' group has no badge — its title already says it.
   const sourceKind = isChatGroup ? null : getSourceKindBadge(first);
   if (sourceKind) {
     const badge = document.createElement("span");
     badge.className = "history-badge source-" + sourceKind.toLowerCase();
     badge.textContent = sourceKind;
-    li.appendChild(badge);
+    meta.appendChild(badge);
   }
   const count = document.createElement("span");
   count.className = "group-count";
-  count.textContent = "(" + group.length + ")";
-  li.appendChild(count);
+  const n = group.length;
+  count.textContent = sourceKind
+    ? "· " + n + (n === 1 ? " report" : " reports")
+    : n + (n === 1 ? " report" : " reports");
+  meta.appendChild(count);
+  body.appendChild(meta);
+  li.appendChild(body);
   return li;
 }
 
-// 1i: the group heads all stick at the same offset — as the list scrolls,
-// the heads of the groups passed stack up under the current one, and with
-// the semi-transparent fill the stacked titles show through (user,
-// 2026-12-05: "Ao fazer scroll da lista para cima, os grupos acumulam e
-// por vezes nota-se o título do grupo anterior por baixo do grupo
-// acabado de subir").  Only the topmost stuck head stays visible; the
-// ones under it get .head-hidden (visibility: hidden), so the visible
-// head keeps its glass — the blur of the rows passing under it.
-function syncStuckHeads() {
-  const heads = document.querySelectorAll("#history-list li.group-head");
-  if (!heads.length) return;
-  const first = heads[0];
-  if (typeof first.getBoundingClientRect !== "function") return;  // the test harness has no viewport
-  // A stuck head sits exactly at the sticky line; heads in normal flow sit
-  // below it.  The first head is the topmost of the list, so its rect.top
-  // is the smallest — the line itself when anything is stuck, and the
-  // reference otherwise.  The stuck heads form a prefix of the DOM order
-  // (their natural positions grow downward), so the last stuck one is the
-  // topmost in paint order.
-  const line = first.getBoundingClientRect().top;
-  const stuck = [];
-  let last = -1;
-  for (let i = 0; i < heads.length; i++) {
-    const isStuck = heads[i].getBoundingClientRect().top <= line + 0.5;
-    stuck.push(isStuck);
-    if (isStuck) last = i;
-  }
-  for (let i = 0; i < heads.length; i++) {
-    heads[i].classList.toggle("head-hidden", stuck[i] && i !== last);
-  }
-}
-
-// Scroll does not bubble, but the capture phase reaches window from any
-// scrolling descendant (.sidebar-content on desktop, the sidebar overlay
-// on mobile).  rAF-throttled: one pass per frame at most.
+// 1i: which head shows at the sticky line is left entirely to CSS (user,
+// 2026-12-08: "there is a moment when the first group header is visible
+// but the items are of the second header").  Every head carries the same
+// height (style.css reserves two lines for the title), the same sticky
+// offset, the same z-index and an opaque fill, so when the incoming
+// group's head pins at the line it paints exactly over the previous one —
+// per frame, by the compositor, with no JS in between.  The old approach
+// hid the pushed-out heads from a scroll handler, but macOS scrolls
+// overflow on the compositor: every frame paints with the new offset
+// BEFORE the scroll event reaches the main thread, so during a fling the
+// classes were always a frame stale — the previous group's head stayed on
+// top of the current group's rows.  Pure CSS sticky has no such lag.
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  let pending = false;
   window.addEventListener("scroll", (ev) => {
     noteScrollMove(ev);
-    if (pending) return;
-    pending = true;
-    const run = () => { pending = false; syncStuckHeads(); };
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
-    else run();
   }, { capture: true, passive: true });
 }
 
 // 1i: settle-on-scroll-stop (user, 2026-12-05): when the history list stops
-// scrolling with the groups on, finish the group's transition with a small
-// scroll — "se largamos sobrepostos, automatiza um pequeno scroll para acabar
-// de mover o grupo em que mexemos ... ou vice-versa conforme a direção do
-// movimento de scroll".  The nearest group boundary in the direction of the
-// last movement is settled to when it is close (a quarter of the scrollport);
-// stopping mid-group to read never yanks.
+// scrolling down with the groups on, finish the group's transition with a
+// small scroll — "se largamos sobrepostos, automatiza um pequeno scroll para
+// acabar de mover o grupo em que mexemos".  The next group boundary below is
+// settled to when it is close (a quarter of the scrollport); stopping
+// mid-group to read never yanks.  Downward only (user, 2026-12-08): the
+// first version settled in both directions, but "when scrolling up the group
+// is collapsed too soon" — an upward snap yanked the rows away while the
+// user read them.  Scrolling up never moves the list on its own now.
 const headOffsets = new Map();  // group key -> the head's offset within the scroll content
 let _settleDir = 0;             // +1 down, -1 up — the last movement's direction
 let _settleLastTop = null;
 let _settleScroller = null;
 let _settleWatchId = 0;         // the watch session; a scroll event starts a new one
 let _settleStable = 0;          // consecutive frames with the list not moving
+let _settleTarget = null;       // the scrollTop the last settle snapped to; a stop
+                                // there is our own smooth scroll arriving, never a
+                                // new settle (user, 2026-12-08: the list kept
+                                // scrolling and settling after the mouse stopped —
+                                // each snap re-armed the watch, which settled to
+                                // the next boundary, cascading through the list)
 
 // The scroll-stop watch: a self-scheduling rAF loop that fires settleHistory()
 // once the list has not moved for a dozen frames (~200 ms at 60 Hz).  rAF —
@@ -3477,12 +4030,15 @@ function cacheHeadOffsets(sc) {
   }
 }
 
-// The settle: the nearest group boundary in the direction of the last
-// movement, when it is close enough to be "um pequeno scroll".
+// The settle: the next group boundary below, when it is close enough to be
+// "um pequeno scroll" — downward only (see the guard in settleHistory).
 function settleHistory() {
   const dir = _settleDir;
   const sc = _settleScroller;
-  if (!dir || !sc || typeof sc.scrollTo !== "function") return;
+  // Downward only (user, 2026-12-08): an upward snap yanked the current
+  // group's rows away while the user read them ("the group is collapsed too
+  // soon"); scrolling up never settles now — the rows stay put.
+  if (dir <= 0 || !sc || typeof sc.scrollTo !== "function") return;
   const heads = document.querySelectorAll("#history-list li.group-head");
   if (!heads.length) return;
   const first = heads[0];
@@ -3491,6 +4047,16 @@ function settleHistory() {
   // The sticky band's height in scroll-content coordinates.
   const offset = first.getBoundingClientRect().top - sc.getBoundingClientRect().top;
   const S = sc.scrollTop;
+  // At the very top the first head sits at the sticky line; a snap to the
+  // next boundary would pin the second head over it and leave the first
+  // group unreachable (user, 2026-12-08: "volto ao top … o segundo grupo
+  // move-se para cima e o primeiro fica inacessível").  At the top the list
+  // is already where the user wants it — never settle from there.
+  if (S < 1) return;
+  // Our own settle's smooth scroll has arrived (user, 2026-12-08): the
+  // stop is the snap we asked for, not a new mouse stop — never re-settle
+  // on it, or the list cascades through the group boundaries forever.
+  if (_settleTarget !== null && Math.abs(S - _settleTarget) < 1) { _settleTarget = null; return; }
   const bounds = [];
   for (let i = 0; i < heads.length; i++) {
     const O = headOffsets.get(heads[i].dataset.key || "");
@@ -3499,13 +4065,46 @@ function settleHistory() {
   if (!bounds.length) return;
   bounds.sort((a, b) => a - b);
   let target = null;
-  if (dir > 0) {
-    for (let i = 0; i < bounds.length; i++) { if (bounds[i] > S + 0.5) { target = bounds[i]; break; } }
-  } else {
-    for (let i = bounds.length - 1; i >= 0; i--) { if (bounds[i] < S - 0.5) { target = bounds[i]; break; } }
-  }
+  for (let i = 0; i < bounds.length; i++) { if (bounds[i] > S + 0.5) { target = bounds[i]; break; } }
   if (target === null) return;
   if (Math.abs(target - S) > sc.clientHeight * 0.25) return;  // only "um pequeno scroll"
+  _settleTarget = target;
+  sc.scrollTo({ top: target, behavior: "smooth" });
+}
+
+// Expanding a group shows all of its rows at once (user, 2026-12-08:
+// "expandir os itens todos do grupo de uma só vez").  After the re-render,
+// scroll so the group's head lands at the sticky line and its rows flow below
+// it — without this the expanded rows could sit below the fold or behind the
+// frosted band ("expands partially").  Only called on expand; a collapse
+// removes rows and needs no scroll.
+function revealGroup(key) {
+  const heads = document.querySelectorAll("#history-list li.group-head");
+  let head = null;
+  for (let i = 0; i < heads.length; i++) {
+    if (heads[i].dataset.key === key) { head = heads[i]; break; }
+  }
+  if (!head) return;
+  const sc = document.querySelector(".column .sidebar-content");
+  if (!sc || typeof sc.scrollTo !== "function") return;  // harness: no viewport
+  if (typeof head.getBoundingClientRect !== "function" || typeof sc.getBoundingClientRect !== "function") return;
+  const scTop = sc.getBoundingClientRect().top;
+  const S = sc.scrollTop;
+  // The sticky line's height: the first head is always stuck at it (its
+  // natural position is above the line whenever the list is anywhere but the
+  // very top), so its rect gives the line.
+  const bandH = heads[0].getBoundingClientRect().top - scTop;
+  // The head's content offset: an in-flow head's rect is truthful (offset =
+  // its scrollport position + scrollTop).  A stuck head's rect is clamped to
+  // the line, so leave the list where it is then (rare: the user expands a
+  // head exactly while it is stuck).
+  const headPos = head.getBoundingClientRect().top - scTop;
+  if (headPos < bandH - 0.5) return;  // stuck: nothing truthful to measure
+  const target = headPos + S - bandH;  // the head's natural position at the line
+  if (Math.abs(target - S) < 1) return;  // already there
+  // Our own smooth scroll arriving is not a new settle (same guard as the
+  // settle's own snap): never let it re-arm the cascade.
+  _settleTarget = target;
   sc.scrollTo({ top: target, behavior: "smooth" });
 }
 
@@ -3527,39 +4126,89 @@ function renderHistory(entries) {
   const nodes = [];
   const shown = entries.filter(entryMatches);
   // 1i: with grouping on, the rows are collected per source (video_id).
-  // A group stands where its newest row stands, and only a group holding
-  // more than one visible row gets a header (a solo row keeps the flat
-  // look).  Rows without a source (chats) stay flat.
+  // A group stands where its newest row stands, and every group gets a
+  // header — including the solo ones (user, 2026-12-07: a solo row with no
+  // header looked like it belonged to the neighbouring group).
+  // 2026-12-07: the list is sorted strictly by date (server: created_at
+  // DESC), so the same video's reports created on different days were
+  // scattered — the group's header went out at the first occurrence and the
+  // rest became loose untitled rows that looked like they belonged to the
+  // neighbouring group ("videos placed in the wrong group", user).  The rows
+  // of a group are now gathered into one contiguous block, placed where the
+  // group's newest row stands; solo rows keep their chronological place.
   const groups = {};  // video_id -> the group's entries
-  const firstSeen = {};  // video_id -> true until the group's header went out
+  const emitted = {};  // video_id -> true once the group's block went out
+  const order = [];  // the rows to draw, in display order: {group} heads and {entry} rows
   if (groupMode) {
     for (const entry of shown) {
       const key = groupKeyOf(entry);
       if (!key) continue;
       if (groups[key]) groups[key].push(entry);
-      else { groups[key] = [entry]; firstSeen[key] = true; }
+      else groups[key] = [entry];
     }
+    // Drop collapsed keys whose group is no longer in the history at all
+    // (a deleted report), so the persisted Set never grows stale.  Checked
+    // against the whole list, not the filtered view: a collapsed group keeps
+    // its state across search/filter changes.
+    const alive = new Set();
+    for (const entry of entries) {
+      const key = groupKeyOf(entry);
+      if (key) alive.add(key);
+    }
+    let pruned = false;
+    for (const k of Array.from(collapsedGroups)) {
+      if (!alive.has(k)) { collapsedGroups.delete(k); pruned = true; }
+    }
+    if (pruned) persistCollapsed();
+    for (const entry of shown) {
+      const key = groupKeyOf(entry);
+      if (!key) { order.push({ entry }); continue; }
+      if (emitted[key]) continue;
+      emitted[key] = true;
+      order.push({ group: key });
+      // A collapsed group keeps only its header (user, 2026-12-07):
+      // clicking the header expands it again.
+      if (!collapsedGroups.has(key)) {
+        for (const member of groups[key]) order.push({ entry: member });
+        // The last row of the group closes the bubble (user, 2026-12-07):
+        // the builder rounds its bottom corners.
+        if (groups[key].length) order[order.length - 1].groupLast = true;
+      }
+    }
+  } else {
+    for (const entry of shown) order.push({ entry });
   }
-  for (const entry of shown) {
-    const key = groupMode ? groupKeyOf(entry) : "";
-    if (key && firstSeen[key] && groups[key].length > 1) {
-      nodes.push(historyGroupHead(key, groups[key]));
-      delete firstSeen[key];
+  for (const item of order) {
+    if (item.group) {
+      nodes.push(historyGroupHead(item.group, groups[item.group]));
+      continue;
     }
+    const entry = item.entry;
+    const key = groupMode ? groupKeyOf(entry) : "";
     const li = document.createElement("li");
     li.setAttribute("data-key", entry.key);
+    // Every row under a group header — the Chats group included — carries
+    // the .grouped class (the group's inset, tint and the drop fillets on
+    // its first row key off it; the 2026-12-07 left rail was removed
+    // 2026-12-08).
+    if (key) li.classList.add("grouped");
+    // The group's last row closes the bubble with rounded bottom corners.
+    if (item.groupLast) li.classList.add("group-last");
     if (editMode && selectedKeys.has(entry.key)) li.classList.add("selected");
+    // The row of the stored report currently on screen keeps the "frozen
+    // glass" highlight (user, 2026-12-08).
+    if (activeStoredKey === entry.key) li.classList.add("active-stored");
 
     const button = document.createElement("button");
     button.type = "button";
     // Title line: the user's rename wins, then the stored title; the channel
     // stands in when there is none. The full text stays in button.title.
     // 1i: the group's header already carries the source's title, so the rows
-    // of a multi-row group drop their own (a solo row, or a row without a
-    // source, keeps it — the header that would carry it is hidden).  The
-    // chats' group is a category label, not a source title: its rows keep
-    // theirs (user, 2026-12-06).
-    const underGroup = key !== "" && key !== "chat" && groups[key].length > 1;
+    // under it drop their own (a row without a source keeps it — no header
+    // would carry it).  Every group has a header now, solo ones included
+    // (user, 2026-12-07).  The chats' group is a category label, not a
+    // source title: its rows keep theirs (user, 2026-12-06).
+    const underGroup = key !== "" && key !== "chat";
     if (underGroup) li.classList.add("in-group");  // 1i: the row's checkbox indents under the group's header (user, 2026-12-04)
     if (!underGroup) {
       const data = entry.data || {};
@@ -3573,9 +4222,18 @@ function renderHistory(entries) {
       button.appendChild(titleSpan);
     }
 
-    // Badge line (mockup order): section code, language, model, size, source.
+    // Badge line (user, 2026-12-08): source first, then section code,
+    // language, model, size.  The grouped rows drop the source badge —
+    // their group's header carries it (below).
     const badgeLine = document.createElement("span");
     badgeLine.className = "detail";
+    const sourceKind = getSourceKindBadge(entry);
+    if (sourceKind && !underGroup) {
+      const sourceBadge = document.createElement("span");
+      sourceBadge.className = "history-badge source-" + sourceKind.toLowerCase();
+      sourceBadge.textContent = sourceKind;
+      badgeLine.appendChild(sourceBadge);
+    }
     const sections = entry.sections || [];
     if (sections.length > 0) {
       const sectionBadge = document.createElement("span");
@@ -3584,12 +4242,17 @@ function renderHistory(entries) {
       sectionBadge.textContent = sections.map((s) => SECTION_MAP[s] || s).join("").toUpperCase();
       badgeLine.appendChild(sectionBadge);
     }
-    if (entry.lang) {
-      const langName = languageName(entry.lang);
+    // The language chip shows the effective language (user, 2026-12-10):
+    // the request's lang, or — when the run stored none — the code of the
+    // output language every report keeps, so no report row is
+    // language-less.
+    const langCode = entryLangCode(entry);
+    if (langCode) {
+      const langName = languageName(langCode);
       const langBadge = document.createElement("span");
       langBadge.className = "lang-code";
       if (langName) langBadge.title = langName;
-      langBadge.textContent = entry.lang.toUpperCase();
+      langBadge.textContent = langCode.toUpperCase();
       badgeLine.appendChild(langBadge);
     }
     if (entry.model) {
@@ -3603,16 +4266,6 @@ function renderHistory(entries) {
       sizeBadge.className = "size-tag";
       sizeBadge.textContent = entry.size.toUpperCase();
       badgeLine.appendChild(sizeBadge);
-    }
-    // The group's header carries the source's badge (user, 2026-12-04): the
-    // rows of a multi-row group drop it, as they already drop their title.
-    // A solo group has no header, so its row keeps the badge.
-    const sourceKind = getSourceKindBadge(entry);
-    if (sourceKind && !underGroup) {
-      const sourceBadge = document.createElement("span");
-      sourceBadge.className = "history-badge source-" + sourceKind.toLowerCase();
-      sourceBadge.textContent = sourceKind;
-      badgeLine.appendChild(sourceBadge);
     }
     if (badgeLine.firstChild) {
       button.appendChild(badgeLine);
@@ -3660,7 +4313,7 @@ function renderHistory(entries) {
       renameRow = document.createElement("button");
       renameRow.type = "button";
       renameRow.className = "row-rename";
-      renameRow.textContent = "✎";
+      renameRow.appendChild(renamePencil());
       renameRow.title = "Rename (clear the name to delete)";
       renameRow.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -3673,7 +4326,6 @@ function renderHistory(entries) {
     nodes.push(li);
   }
   historyList.replaceChildren(...nodes);
-  syncStuckHeads();  // a re-render can leave heads stuck at the new scroll position
   historyStatus.textContent = shown.length
     ? ""
     : (entries.length ? "No match." : "Nothing stored yet.");
@@ -3727,6 +4379,30 @@ function toggleGroup() {
 function renderHistoryFromList() {
   // Re-render from cached entries (no extra API call).
   renderHistoryFromEntries(_cachedEntries);
+}
+
+// Mark the row of the stored report currently on screen (user, 2026-12-08):
+// a frozen-glass highlight that lasts until a different item is opened or the
+// user starts a new run / new chat / rerun.  Patching the class in place is
+// enough — the highlight is a row-level style, not content.
+function markActiveStoredRow() {
+  const rows = document.querySelectorAll("#history-list li[data-key]");
+  rows.forEach((row) => {
+    row.classList.toggle("active-stored", row.getAttribute("data-key") === activeStoredKey);
+  });
+  // The group's head lights up too (user, 2026-12-10): the head carries
+  // the GROUP key, so the open report's group is looked up in the cache —
+  // only in group mode, where heads exist.
+  let activeGroup = "";
+  if (groupMode && activeStoredKey) {
+    for (const e of _cachedEntries) {
+      if (e.key === activeStoredKey) { activeGroup = groupKeyOf(e); break; }
+    }
+  }
+  const heads = document.querySelectorAll("#history-list li.group-head");
+  heads.forEach((head) => {
+    head.classList.toggle("group-active", head.dataset.key === activeGroup);
+  });
 }
 
 function renderHistoryFromEntries(entries) {
@@ -3823,6 +4499,7 @@ function loadHistory() {
       }
       _cachedEntries = data.entries || [];
       refreshModelOptions(_cachedEntries);
+      refreshLangOptions(_cachedEntries);
       renderHistory(_cachedEntries);
     })
     .catch(() => {
@@ -3833,7 +4510,7 @@ function loadHistory() {
 }
 
 // Rebuild the #filter-model options from the distinct models in the list
-// (the first option, "All models", is the one in the HTML).
+// (the first option, "Model", is the one in the HTML).
 function refreshModelOptions(entries) {
   if (!filterModel) return;
   for (const opt of modelOptions) {
@@ -3859,6 +4536,38 @@ function refreshModelOptions(entries) {
   }
 }
 
+// Rebuild the #filter-lang options from the distinct languages in the list
+// (the first option, "Language", is the one in the HTML).  The languages are
+// the EFFECTIVE ones (user, 2026-12-10): the request's lang, or the code of
+// the output language every report keeps — no report row is language-less.
+// The label is the language's full name when /api/settings has populated #lang
+// (user, 2026-12-07), else the uppercase code — the same fallback the rows'
+// lang chips use, so the filter never shows a bare code when the name is known.
+function refreshLangOptions(entries) {
+  if (!filterLang) return;
+  for (const opt of langOptions) {
+    if (opt.parentNode) opt.parentNode.removeChild(opt);
+  }
+  langOptions = [];
+  const langs = [];
+  for (const entry of entries) {
+    const l = entryLangCode(entry);
+    if (l && langs.indexOf(l) === -1) langs.push(l);
+  }
+  langs.sort();
+  for (const l of langs) {
+    const opt = document.createElement("option");
+    opt.value = l;
+    opt.textContent = languageName(l) || l.toUpperCase();
+    filterLang.appendChild(opt);
+    langOptions.push(opt);
+  }
+  if (langFilter && langs.indexOf(langFilter) === -1) {
+    langFilter = "";
+    filterLang.value = "";
+  }
+}
+
 loadHistory();
 
 // Live search: filter the list by title, channel, model, tags and date
@@ -3870,7 +4579,7 @@ if (historySearch) {
   });
 }
 
-// Source and model filters (the selects were dead in the HTML — task 1a).
+// Source, model and language filters (the selects were dead in the HTML — task 1a).
 if (filterSource) {
   filterSource.addEventListener("change", () => {
     sourceFilter = filterSource.value;
@@ -3883,13 +4592,21 @@ if (filterModel) {
     renderHistoryFromEntries(_cachedEntries);
   });
 }
+if (filterLang) {
+  filterLang.addEventListener("change", () => {
+    langFilter = filterLang.value;
+    renderHistoryFromEntries(_cachedEntries);
+  });
+}
 if (clearFiltersBtn) {
   clearFiltersBtn.addEventListener("click", () => {
     sourceFilter = "";
     modelFilter = "";
+    langFilter = "";
     searchFilter = "";
     if (filterSource) filterSource.value = "";
     if (filterModel) filterModel.value = "";
+    if (filterLang) filterLang.value = "";
     if (historySearch) historySearch.value = "";
     renderHistoryFromEntries(_cachedEntries);
   });
@@ -3905,6 +4622,11 @@ function openStored(key) {
   state = SkimView.initial();
   pillError = false;  // opening a stored report is not a failed run
   pillErrorMessage = "";
+  // The row of this stored report keeps the "frozen glass" highlight while
+  // its report is on screen (user, 2026-12-08); a new run / new chat /
+  // rerun clears it.
+  activeStoredKey = key;
+  markActiveStoredRow();
   // A stored chat (key "chat:<hash>") is a free-form conversation, not a
   // report: follow-up questions go through the free-form chat path (sending
   // the conversation history), not through report_key.  A stored report keeps
@@ -3998,7 +4720,12 @@ function openStored(key) {
         for (const name of ["summary", "chapters", "analysis", "chat"]) {
           lastViewedVersions[name] = sectionVersions[name];
         }
+        dotsLive = false;  // a stored report dots nothing (step 6/8b)
         draw();
+        // A stored chat opens on its conversation: land on the latest
+        // message (user, 2026-12-10) — the setReportTab above ran before
+        // the bubbles were drawn.
+        scrollChatToBottom();
         // Populate the form with the stored options.
         populateForm(data.events[0]);
       }
@@ -4026,6 +4753,7 @@ function populateForm(event) {
   // Size (null → default)
   if ("size" in event) {
     sizeSelect.value = event.size || sizeSelect.options[1]?.value || "";
+    syncSizeRuler();
   }
   // Questions (newline-separated)
   const questions = event.questions || [];
@@ -4363,6 +5091,8 @@ function fillRunForm(data) {
     sizeSelect,
     data.choices.sizes.map((s) => ({ value: s, label: s.toUpperCase() })),
     data.saved.size || "");
+  sizeCodes = data.choices.sizes.slice();
+  buildSizeRuler();
 }
 
 // 38a: take the page's memory of the servers from a reply's saved settings
@@ -4426,6 +5156,14 @@ function loadSettings() {
       setOptions(modelSelect, modelEntries(saved.model || ""), saved.model || "");
       status.textContent = data.problem || "";
       fillRunForm(data);
+      // The language filter's options show full names, which need the
+      // code→name mapping #lang just gained (user, 2026-12-07): rebuild
+      // them now that languageName() can resolve the codes.
+      refreshLangOptions(_cachedEntries);
+      // The chips derived from the output language need the same mapping
+      // (user, 2026-12-10): rows rendered before #lang was populated show
+      // no chip — rebuild the list now that entryLangCode() resolves them.
+      if (_cachedEntries.length) renderHistoryFromEntries(_cachedEntries);
       listModels();
       _lastSettingsData = data;
       updateKeyNote();

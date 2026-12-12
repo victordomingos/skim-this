@@ -97,6 +97,7 @@ from skim_this.config import (
     cache_dir as resolve_cache_dir,
     data_dir as resolve_data_dir,
 )
+from skim_this.storage import STORE_FILE, ensure_migrated
 
 # ── report history ────────────────────────────────────────────────────────────
 
@@ -253,6 +254,9 @@ __all__: tuple[str, ...] = (
     "YOUTUBE_FILE",
     "resolve_cache_dir",
     "resolve_data_dir",
+    # the one database (storage)
+    "STORE_FILE",
+    "ensure_migrated",
     # report history
     "ReportHistory",
     "HistoryEntry",
@@ -386,9 +390,12 @@ def _run_source(
         refresh=options.get("refresh", False),  # type: ignore[arg-type]
     )
 
-    # Determine data_dir and cache_dir for this run.
+    # Determine data_dir and cache_dir for this run.  The one database
+    # lives in the data folder; the cache folder is only the migration
+    # source of the legacy youtube.sqlite (ensure_migrated).
     data_dir = resolve_data_dir()
     cache_dir = resolve_cache_dir()
+    ensure_migrated(data_dir, cache_dir)
 
     # Check history cache first (works for all source kinds).
     history = open_history(data_dir)
@@ -405,7 +412,7 @@ def _run_source(
         # Test may have injected its own fetchers; only apply cache
         # when none were provided.
         if "fetch_metadata" not in options or "fetch_transcript" not in options:  # type: ignore[operator]
-            fetchers = youtube_fetchers(cache_dir, refresh=options.get("refresh", False))  # type: ignore[assignment]
+            fetchers = youtube_fetchers(data_dir, refresh=options.get("refresh", False))  # type: ignore[assignment]
             options["fetch_metadata"] = fetchers[0]  # type: ignore[arg-type]
             options["fetch_transcript"] = fetchers[1]  # type: ignore[arg-type]
 

@@ -41,7 +41,7 @@
    ``refresh``), a stored report gives
   ``history`` + ``done(from_history=True)`` and nothing else (no model, no YouTube)
   → else ``start_llm(settings, think=spec.think, make=…)``,
-  ``youtube_fetchers(cache_dir, refresh=… (``refresh_source`` or the legacy
+  ``youtube_fetchers(data_dir, refresh=… (``refresh_source`` or the legacy
   flag), on_hit=…)``, and
   ``pipeline.run(..., streaming=True, cancel=cancel)`` with every callback turned
   into an event (each token carries the current stage) → ``remember`` with
@@ -77,6 +77,8 @@ from skim_this.llm.base import Cancelled
 _log = logging.getLogger("skim_this.web.jobs")
 from skim_this.history import HistoryEntry, ReportHistory
 from skim_this.llm.discover import DISCOVERY_PROVIDERS, discover
+from skim_this.llm.providers import get_provider
+from skim_this.llm.selection import resolve_model
 from skim_this.models import Report
 from skim_this.pipeline import run as pipeline_run
 from skim_this.service import SummaryRequest, open_history, remember, resolved_model, start_llm, stored_report, stored_report_with_other_questions, youtube_fetchers
@@ -153,6 +155,24 @@ def _merge_into(store: ReportHistory, entry: HistoryEntry, stored: Report,
     return merged
 
 
+def _auto_key_model(settings: Any, provider: str) -> str:
+    """The model *provider* would actually use when the saved model is empty.
+
+    14d (user, 2026-12-05): the history key must carry the model that does
+    the work, or every automatic-model run collapses into one stored row — a
+    run with another model loaded in the server hits the first one's row
+    instead of storing its own.  Resolving is one listing call (no probe, no
+    load); any failure gives "" — the old behaviour, the key carries no
+    model.
+    """
+    try:
+        prov = get_provider(provider, base_url=settings.api_base,
+                            api_key=settings.api_key, timeout=10)
+        return resolve_model(prov, None, timeout=10) or ""
+    except Exception:
+        return ""
+
+
 def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "threading.Event",
                 *, data_dir: "str | Path | None" = None, cache_dir: "str | Path | None" = None,
                 env: "dict[str, str] | None" = None) -> None:
@@ -168,6 +188,23 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
     saved = load(settings_path(data_dir))
     is_auto = automatic(saved, env=env)
     settings = effective(saved, env=env)
+
+    # 14d: the history key must carry the model that will actually do the
+    # work.  With an automatic model (empty) every model collapsed into one
+    # key: a run with another model loaded in the server hit the stored row
+    # of the first one instead of storing its own (user, 2026-12-05).  The
+    # effective model is resolved up front — one listing call per candidate,
+    # no probe — so the key identifies the model per se: one stored report
+    # per model effectively used.  A failure to resolve leaves it empty (the
+    # old behaviour).
+    key_models: dict[str, str] = {}
+    if not settings.model:
+        for name in (DISCOVERY_PROVIDERS if is_auto else [settings.provider]):
+            resolved = _auto_key_model(settings, name)
+            if resolved:
+                key_models[name] = resolved
+        if key_models:
+            _log.info("history key models (automatic model): %s", key_models)
 
     lang = spec.lang
     output_lang = resolve_language_name(lang) if lang else "English"
@@ -203,14 +240,16 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
                       resume_entry.key)
             emit(events.history(resume_entry))
             emit(events.done(resume_report, model=resume_entry.model, from_history=True,
-                             report_key=resume_entry.key, video_id=resume_entry.video_id))
+                             report_key=resume_entry.key, video_id=resume_entry.video_id,
+                             lang=lang))
             return
         sections = missing  # compute only what the stored report lacks
 
     def _build_request(provider: str) -> SummaryRequest:
         return SummaryRequest(
             url=url,
-            settings=dataclasses.replace(settings, provider=provider),
+            settings=dataclasses.replace(settings, provider=provider,
+                                         model=key_models.get(provider) or settings.model),
             lang=lang,
             output_language=output_lang,
             sections=tuple(sections),
@@ -227,7 +266,8 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
                 entry, report = stored
                 emit(events.history(entry))
                 emit(events.done(report, model=entry.model, from_history=True,
-                                 report_key=entry.key, video_id=entry.video_id))
+                                 report_key=entry.key, video_id=entry.video_id,
+                                 lang=lang))
                 return (entry, report)
 
     # The resume above already served (or reduced to the missing) the stored
@@ -266,7 +306,8 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
         _log.info("questions removed: reused stored report key=%s", entry.key)
         emit(events.notice("Reused the stored report — the questions were removed."))
         emit(events.done(merged, model=entry.model, from_history=False,
-                         report_key=reuse_request.key(), video_id=entry.video_id))
+                         report_key=reuse_request.key(), video_id=entry.video_id,
+                         lang=lang))
         return
 
     if is_auto:
@@ -297,7 +338,7 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
 
     request = _build_request(from_settings.provider)
     on_hit: "Callable[[str], None]" = lambda kind: emit(events.cache(kind))
-    fetch_metadata, fetch_transcript = youtube_fetchers(cache_dir, refresh=(spec.refresh_source or spec.refresh), on_hit=on_hit)
+    fetch_metadata, fetch_transcript = youtube_fetchers(data_dir, refresh=(spec.refresh_source or spec.refresh), on_hit=on_hit)
 
     _content: object | None = None
     _current_stage: str | None = None
@@ -341,6 +382,16 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
         chapters_emitted[0] = True
         emit(events.chapters(chapters_list, _content))
 
+    def _on_chapters_partial(chapters_list: list) -> None:
+        # 2026-12-12: progressive fill — every finished chapter group (or
+        # detected part) sends the chapters so far; the Chapters tab grows
+        # live instead of appearing only when the stage ends.  The flag is
+        # left alone: the final on_chapters still emits and suppresses the
+        # post-run duplicate.
+        if _content is None:
+            return
+        emit(events.chapters(chapters_list, _content))
+
     # 14q: a questions-only reuse computes nothing but the questions — the
     # stored report's sections are reused, so the pipeline runs with no
     # sections and no analysis dimensions.
@@ -350,7 +401,7 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
         run_sections = ()
         run_analysis = None
 
-    llm = start_llm(from_settings, think=spec.think, make=make_llm)
+    llm = start_llm(from_settings, think=spec.think, make=make_llm, cancel=cancel)
     partial_holder: dict = {}
     try:
         report, usage = pipeline_run(
@@ -366,6 +417,7 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
             on_stage_start=_on_stage_start,
             on_stage_end=_on_stage_end,
             on_chapters=_on_chapters,
+            on_chapters_partial=_on_chapters_partial,
             fetch_metadata=fetch_metadata,
             fetch_transcript=fetch_transcript,
             on_notice=_on_notice,
@@ -404,7 +456,7 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
             emit(events.notice("Stopped — the report is unchanged."))
             emit(events.done(resume_report, model=resume_entry.model, from_history=True,
                              report_key=resume_entry.key, video_id=resume_entry.video_id,
-                             cancelled=True))
+                             cancelled=True, lang=lang))
             return
         if resume_entry is not None:
             # The run started from a stored report: the finished sections join
@@ -414,7 +466,7 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
             emit(events.notice("Stopped — showing the sections gathered so far."))
             emit(events.done(merged, model=resume_entry.model or resolved_model(llm, None),
                              from_history=False, report_key=resume_entry.key,
-                             video_id=merged.content.video_id, cancelled=True))
+                             video_id=merged.content.video_id, cancelled=True, lang=lang))
             return
         # A plain run: store the partial under the gathered sections' key
         # (the request's questions are not part of that key: the partial may
@@ -426,7 +478,7 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
         emit(events.notice("Stopped — showing the sections gathered so far."))
         emit(events.done(partial, model=resolved_model(llm, None), from_history=False,
                          report_key=partial_request.key(), video_id=partial.content.video_id,
-                         cancelled=True))
+                         cancelled=True, lang=lang))
         return
 
     if sibling is not None:
@@ -466,11 +518,12 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
         _log.info("resume: merged %s into %s", sections, resume_entry.key)
         emit(events.done(final, model=resume_entry.model or resolved_model(llm, None),
                          from_history=False, report_key=resume_entry.key,
-                         video_id=final.content.video_id))
+                         video_id=final.content.video_id, lang=lang))
     else:
         remember(history_store, request, report, model=resolved_model(llm, None))
         emit(events.done(report, model=resolved_model(llm, None), from_history=False,
-                         report_key=request.key(), video_id=report.content.video_id))
+                         report_key=request.key(), video_id=report.content.video_id,
+                         lang=lang))
 
 
 def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threading.Event",
@@ -492,6 +545,7 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
     from skim_this.history import _generate_chat_title
     from skim_this.llm.budget import fit_transcript
     from skim_this.llm.__init__ import _answer_with_usage
+    from skim_this.tasks import system_prompt
 
     saved = load(settings_path(data_dir))
     settings = effective(saved, env=env)
@@ -508,15 +562,21 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
             else output_lang
         )
 
-        # Build a system prompt for free-form chat.
-        chat_messages = []
+        # Build a system prompt for free-form chat.  Without an explicit
+        # language instruction the small models drift between the question's
+        # language and others (user saw Japanese answers on a Portuguese
+        # chat, 2026-12-07) — so the instruction always goes in, as the
+        # system message the chat template honours.
+        chat_messages: list[dict[str, str]] = [
+            {"role": "system", "content": system_prompt(chat_lang)},
+        ]
         for msg in spec.conversation:
             role = msg.get("role", "user")
             text = msg.get("text", "")
             if text:
                 chat_messages.append({"role": role, "content": text})
 
-        llm = start_llm(settings, think=False, make=make_llm)
+        llm = start_llm(settings, think=False, make=make_llm, cancel=cancel)
         try:
             # Free-form chat: the multi-turn message list goes through
             # complete_chat (the Llm protocol's chat surface); tokens
@@ -546,6 +606,10 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
                 )
                 if key:
                     emit(events.chat_done(spec.question, answer, chat_key=key))
+        except Cancelled:
+            # Stop: propagate — the job ends with its ``cancelled``
+            # terminal instead of an error (user, 2026-12-10).
+            raise
         except Exception as exc:
             emit(events.error(events.error_message(exc)))
         finally:
@@ -585,12 +649,16 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
 
     entry, report = stored
 
-    # Use the detected question language (if any), falling back to the
-    # report's output_language (task 12).
+    # Use the detected question language when the detector recognises it;
+    # otherwise the stored report's own language — the chat lives in the
+    # report's context, and without an instruction matching it the small
+    # models drift (user saw Japanese answers on a Portuguese report,
+    # 2026-12-07); otherwise the request's language, then English.
+    stored_lang = (entry.output_language or entry.lang or "").strip()
     chat_lang = (
         resolve_language_name(detected_lang)
         if detected_lang
-        else output_lang
+        else (resolve_language_name(stored_lang) if stored_lang else output_lang)
     )
 
     # Build the transcript text.  If a chapter index was given,
@@ -606,12 +674,33 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
                 lines = [t for t in lines if ch.start <= t.start < ch.end]
         transcript_text = "\n".join(t.text for t in lines)
 
-    llm = start_llm(settings, think=False, make=make_llm)
+    llm = start_llm(settings, think=False, make=make_llm, cancel=cancel)
     try:
         content = report.content
+        # 2026-12-11: the pace figure the card and the chart show goes into
+        # the chat context, so an answer about pacing starts from the same
+        # number the report displays (from the stored analysis, else the
+        # transcript's own average).
+        facts: list[str] = []
+        wpm = None
+        stored_rhythm = (report.analysis or {}).get("rhythm") if isinstance(report.analysis, dict) else None
+        if isinstance(stored_rhythm, dict):
+            candidate = stored_rhythm.get("words_per_minute")
+            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                wpm = candidate
+        if wpm is None and report.transcript is not None:
+            from skim_this.render import average_pace
+            wpm = average_pace(report.transcript.lines, report.content.duration)
+        if wpm:
+            facts.append(
+                "The transcript speaks at about " + str(round(wpm)) +
+                " words per minute overall — the figure the report's "
+                "pace chart shows."
+            )
         q_text, _ = _answer_with_usage(
             llm, content, transcript_text, chat_lang, spec.question,
             on_token=lambda t: emit(events.chat_token(t)),
+            facts=facts,
         )
         emit(events.chat_done(spec.question, q_text))
         # Task 11: persist conversation pairs in the stored report.
@@ -622,6 +711,10 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
                               sections=entry.sections, url=entry.url, lang=entry.lang, size=entry.size,
                               questions=entry.questions, refresh=entry.refresh, think=entry.think,
                               output_language=entry.output_language)
+    except Cancelled:
+        # Stop: propagate — the job ends with its ``cancelled`` terminal
+        # instead of an error (user, 2026-12-10).
+        raise
     except Exception as exc:
         emit(events.error(events.error_message(exc)))
     finally:
@@ -774,7 +867,7 @@ class JobManager:
         with self._lock:
             return self._current
 
-    def start(self, spec: RunSpec) -> Job:
+    def start(self, spec: "RunSpec | ChatSpec") -> Job:
         with self._lock:
             if self._current is not None and not self._current.finished:
                 raise Busy(self._current.id)
@@ -785,11 +878,27 @@ class JobManager:
             job = Job(spec)
             self._jobs[job.id] = job
             self._current = job
-            _log.info("job started %s source=%s url=%s sections=%s refresh_report=%s refresh_source=%s",
-                      job.id[:8], getattr(spec, "source", "?"),
-                      getattr(spec, "url", "?"), list(getattr(spec, "sections", ())),
-                      getattr(spec, "refresh_report", False),
-                      getattr(spec, "refresh_source", False))
+            # The request's own parameters go here: lang is what a "I asked
+            # for X and got Y" report needs first (user, 2026-12-06); a chat
+            # carries different fields, so it gets its own line.
+            if isinstance(spec, ChatSpec):
+                question = (spec.question or "").strip()
+                if len(question) > 80:
+                    question = question[:80] + "…"
+                _log.info("job started %s chat question=%r lang=%s chapter_index=%s "
+                          "report_key=%s video_id=%s",
+                          job.id[:8], question, spec.lang, spec.chapter_index,
+                          spec.report_key or None, spec.video_id or None)
+            else:
+                _log.info("job started %s source=%s url=%s sections=%s lang=%s size=%s "
+                          "think=%s refresh_report=%s refresh_source=%s report_key=%s",
+                          job.id[:8], getattr(spec, "source", "?"),
+                          getattr(spec, "url", "?"), list(getattr(spec, "sections", ())),
+                          getattr(spec, "lang", None), getattr(spec, "size", None),
+                          getattr(spec, "think", False),
+                          getattr(spec, "refresh_report", False),
+                          getattr(spec, "refresh_source", False),
+                          getattr(spec, "report_key", "") or None)
             thread = threading.Thread(
                 target=self._run_wrapper,
                 args=(job,),

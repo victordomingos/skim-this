@@ -6,6 +6,7 @@ provider-agnostic and reused for any future provider.
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any, Callable, Sequence
 
@@ -35,6 +36,69 @@ from skim_this.tasks import system_prompt
 
 DEFAULT_MAX_TOKENS = 4096
 THINK_MAX_TOKENS = 16384
+
+_log = logging.getLogger("skim_this.llm")
+
+
+class _EffortFallback:
+    """Transparent wrapper: when the server rejects the request because of
+    the ``reasoning_effort`` option (HTTP 400), drop the option from the
+    config and retry the request once without it.
+
+    LM Studio's Splash speculative-decoding engine, for example, rejects
+    ``reasoning_effort: "none"`` — the value skim sends when answering
+    without reasoning — while accepting ``minimal``/``low``/``medium``/
+    ``high`` (and its model registry advertises yet another set).  The
+    option is a per-request nicety: without it the server uses its own
+    default, so a rejected value must degrade the answer, not fail the
+    request.
+    """
+
+    _REQUEST_METHODS = frozenset(
+        {"complete", "complete_with_usage", "complete_chat"}
+    )
+
+    def __init__(self, inner: object) -> None:
+        self._inner = inner
+        self._config: LlmConfig | None = getattr(inner, "_config", None)
+
+    def __getattr__(self, name: str) -> object:
+        # Everything else (``_config``, ``context_length``, ``close``, …)
+        # is forwarded as it is; the request methods get the fallback.
+        attr = getattr(self._inner, name)
+        if name in self._REQUEST_METHODS and callable(attr):
+            def _call(*args: object, **kwargs: object) -> object:
+                return self._with_effort_fallback(attr, *args, **kwargs)
+            return _call
+        return attr
+
+    def _with_effort_fallback(
+        self, fn: Callable[..., Any], *args: object, **kwargs: object,
+    ) -> Any:
+        config = self._config
+        if config is None or config.reasoning_effort is None:
+            return fn(*args, **kwargs)
+        try:
+            return fn(*args, **kwargs)
+        except LlmError as exc:
+            if not self._is_rejection(exc):
+                raise
+            _log.warning(
+                "server rejected reasoning_effort=%r (%s); "
+                "retrying without it",
+                config.reasoning_effort, exc,
+            )
+            config.reasoning_effort = None
+            return fn(*args, **kwargs)
+
+    @staticmethod
+    def _is_rejection(exc: LlmError) -> bool:
+        """Whether *exc* is the server rejecting the ``reasoning_effort``
+        option: a 400 (the client carries the status) or an error that
+        names the option."""
+        if getattr(exc, "status", None) == 400:
+            return True
+        return "reasoning_effort" in str(exc).lower()
 
 
 def session_options(
@@ -78,6 +142,7 @@ def make_llm(
     *,
     think: bool = False,
     max_tokens: int | None = None,
+    cancel: threading.Event | None = None,
 ) -> Llm:
     """Factory: returns an Llm implementation for *provider*.
 
@@ -106,14 +171,23 @@ def make_llm(
     # memory before the first request (LM Studio's load endpoint returns
     # as soon as the load is accepted, not when it is done).  When the
     # server cannot say what is loaded, this keeps the old fire-and-
-    # forget behaviour.  Then open the *resolved* model.
+    # forget behaviour.  *cancel* — the job's Stop event — reaches the
+    # wait loops, so pressing Stop ends the job during the load instead
+    # of after it (user, 2026-12-10).  Then open the *resolved* model.
     if prov.capabilities.can_load_models:
-        ensure_model_loaded(prov, resolved)
+        ensure_model_loaded(prov, resolved, cancel=cancel)
 
     can_toggle = False if think else prov.reasoning_toggle(resolved)
-    return prov.open(  # type: ignore[no-any-return]
-        resolved, **session_options(think=think, max_tokens=max_tokens, can_toggle=can_toggle),
+    options = session_options(
+        think=think, max_tokens=max_tokens, can_toggle=can_toggle,
     )
+    client = prov.open(resolved, **options)  # type: ignore[no-any-return]
+    if options.get("reasoning_effort") is not None:
+        # The server may reject the ``reasoning_effort`` option (LM
+        # Studio's Splash engine rejects ``"none"``): the wrapper drops
+        # it and retries the request without it.
+        client = _EffortFallback(client)
+    return client
 
 # ── High-level helpers (with usage tracking) ----------------------------------
 
@@ -439,6 +513,7 @@ def _answer_with_usage(
     budget: int | None = None,
     question_num: int = 1,
     cancel: threading.Event | None = None,
+    facts: list[str] | None = None,
 ) -> tuple[str, LlmUsage]:
     """Answer a single question via the LLM (with usage tracking).
 
@@ -446,6 +521,9 @@ def _answer_with_usage(
     to ``complete`` and returns a zeroed ``LlmUsage``.  The ``on_start``
     callback receives ``"Q{n}"`` where ``n`` is the question number
     (defaults to 1).
+
+    *facts* (2026-12-11) are computed figures for the prompt (e.g. the
+    overall speaking pace the report's chart shows).
 
     Returns ``(answer_string, LlmUsage)``.
     """
@@ -459,6 +537,7 @@ def _answer_with_usage(
         description=content.description,
         transcript=transcript,
         question=question,
+        facts=facts,
     )
 
     # Report the prompt to the caller.

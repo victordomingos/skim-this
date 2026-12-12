@@ -90,10 +90,15 @@ def build_prompt(*, language: str, title: str, description: str, blocks: Sequenc
     The prompt ends with a blank line and the blocks joined by blank lines,
     so it ends with the last block.
     """
-    example = json.dumps({"chapters": [{"index": 1, "summary": "…"}]}, ensure_ascii=False)
+    example = json.dumps(
+        {"chapters": [{"index": 1, "summary": "…", "translated_title": "…"}]},
+        ensure_ascii=False,
+    )
     header: list[str] = [
         "You are given the chapters of a video transcript.",
         f"Summarize each chapter in {language}, in at most {MAX_SENTENCES} sentences.",
+        f"Also give each chapter's title translated into {language} as translated_title; "
+        "leave it out when it would be the same as the original title.",
         f"Return only a JSON object with one entry per chapter, using the chapter numbers shown, shaped like {example}.",
         f"Video title: {title}",
     ]
@@ -106,8 +111,8 @@ def build_prompt(*, language: str, title: str, description: str, blocks: Sequenc
     return prompt
 
 
-def parse(reply: str, indices: Sequence[int]) -> dict[int, str]:
-    """Parse the model reply into ``{chapter index: summary}``.
+def parse(reply: str, indices: Sequence[int]) -> dict[int, tuple[str, str | None]]:
+    """Parse the model reply into ``{chapter index: (summary, translated_title)}``.
 
     The JSON object is found with :func:`extract_json_object`.  A reply whose
     object has a ``chapters`` list is read as before; a reply whose object has
@@ -119,7 +124,10 @@ def parse(reply: str, indices: Sequence[int]) -> dict[int, str]:
     int, or a string of digits, that is one of the requested *indices* (a bool
     or a float is not an index) — and a non-empty string ``summary``
     (stripped).  The first entry for an index wins; everything else is
-    ignored, without raising.
+    ignored, without raising.  The second tuple element is the entry's
+    ``translated_title`` (plan item 6a) when it is a non-empty string
+    (stripped), else ``None`` — the field is optional: replies without it
+    parse exactly as before.
     """
     wanted = set(indices)
     data = extract_json_object(reply)
@@ -132,7 +140,7 @@ def parse(reply: str, indices: Sequence[int]) -> dict[int, str]:
         if not isinstance(chapters, list):
             return {}
         entries = chapters
-    result: dict[int, str] = {}
+    result: dict[int, tuple[str, str | None]] = {}
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -151,7 +159,12 @@ def parse(reply: str, indices: Sequence[int]) -> dict[int, str]:
         summary = summary.strip()
         if not summary:
             continue
-        result[index] = summary
+        translated = entry.get("translated_title")
+        if not isinstance(translated, str):
+            translated = None
+        else:
+            translated = translated.strip() or None
+        result[index] = (summary, translated)
     return result
 
 

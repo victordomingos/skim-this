@@ -48,14 +48,14 @@ def chapter_section(chapters: list[ChapterSummary], content: Content | None = No
             link: str | None = None
             if content is not None:
                 link = content.url_at(ch.start)
-            lines.append(
-                Line(
-                    "",
-                    f"  {format_timestamp(ch.start)}  {sanitize(ch.title)}"
-                    f" ({format_length(ch.end - ch.start)})",
-                    link,
-                )
-            )
+            # 6b: a translated title shows "Translated (original) — 2m10";
+            # without one, the line keeps its "Title (2m10)" shape.
+            dur = format_length(ch.end - ch.start)
+            if ch.translated_title:
+                title = f"{sanitize(ch.translated_title)} ({sanitize(ch.title)}) — {dur}"
+            else:
+                title = f"{sanitize(ch.title)} ({dur})"
+            lines.append(Line("", f"  {format_timestamp(ch.start)}  {title}", link))
             if ch.summary:
                 lines.append(Line("", f"         {sanitize(ch.summary)}"))
     else:

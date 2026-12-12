@@ -213,12 +213,15 @@ def cache_dir(
     platform: str | None = None,
     home: str | Path | None = None,
 ) -> Path:
-    """The cache folder (where ``YoutubeCache`` keeps its file): the value
-    of ``SKIM_CACHE_DIR`` when set (a blank value counts as not set;
-    ``~`` is expanded), else the standard cache folder for the platform
-    (:func:`skim_this.cache.default_cache_dir`).  ``env=None`` is
-    ``os.environ``; likewise *platform* is ``sys.platform`` and *home* is
-    ``Path.home()`` when not given."""
+    """The cache folder: the value of ``SKIM_CACHE_DIR`` when set (a blank
+    value counts as not set; ``~`` is expanded), else the standard cache
+    folder for the platform (:func:`skim_this.cache.default_cache_dir`).
+    The YouTube cache itself lives in the data folder's one database
+    (``storage.STORE_FILE``); this folder is where the web GUI keeps its
+    thumbnails and, once, the migration source of the legacy
+    ``youtube.sqlite``.  ``env=None`` is ``os.environ``; likewise
+    *platform* is ``sys.platform`` and *home* is ``Path.home()`` when not
+    given."""
     return _folder("SKIM_CACHE_DIR", default_cache_dir,
                    env=env, platform=platform, home=home)
 

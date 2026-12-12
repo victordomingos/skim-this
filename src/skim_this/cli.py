@@ -59,8 +59,8 @@ from skim_this.api import (
     score_model,
     select_text_model,
     SIZES,
-    HISTORY_FILE,
-    YOUTUBE_FILE,
+    STORE_FILE,
+    ensure_migrated,
     ReportHistory,
     YoutubeCache,
     SummaryRequest,
@@ -1237,6 +1237,11 @@ def main(
     ),
 ) -> None:
     """Summarize a YouTube video using a local or remote LLM."""
+    # The one database (storage.STORE_FILE) is ready before anything else:
+    # the legacy youtube.sqlite / history.sqlite / web-settings.json are
+    # moved into it once (idempotent, silent — a storage problem never
+    # breaks a run).
+    ensure_migrated(resolve_data_dir(), resolve_cache_dir())
     # When a subcommand is dispatched, skip the callback body.
     if ctx.invoked_subcommand is not None:
         return
@@ -1249,8 +1254,8 @@ def main(
 
     # ── --cache-info / --cache-clear (no URL needed) ───────────────
     if cache_info or cache_clear:
-        _cache_path = resolve_cache_dir() / YOUTUBE_FILE
-        _history_path = resolve_data_dir() / HISTORY_FILE
+        # One database holds both stores; "empty" means no rows.
+        _store_path = resolve_data_dir() / STORE_FILE
 
         def _size(path: Path) -> str:
             try:
@@ -1264,32 +1269,33 @@ def main(
             return f"{n / 1024 / 1024:.1f} MB"
 
         if cache_clear:
-            if _cache_path.is_file():
-                _cache_path.unlink()
-                sys.stdout.write(f"Cleared the YouTube cache: {_cache_path}\n")
+            videos, transcripts = YoutubeCache(_store_path).counts()
+            if videos or transcripts:
+                YoutubeCache(_store_path).clear()
+                sys.stdout.write(f"Cleared the YouTube cache: {_store_path}\n")
             else:
-                sys.stdout.write(f"The YouTube cache is already empty: {_cache_path}\n")
+                sys.stdout.write(f"The YouTube cache is already empty: {_store_path}\n")
 
         if cache_info:
-            if _cache_path.is_file():
-                video_count, transcript_count = YoutubeCache(_cache_path).counts()
-                v_label = "video" if video_count == 1 else "videos"
-                t_label = "transcript" if transcript_count == 1 else "transcripts"
+            videos, transcripts = YoutubeCache(_store_path).counts()
+            if videos or transcripts:
+                v_label = "video" if videos == 1 else "videos"
+                t_label = "transcript" if transcripts == 1 else "transcripts"
                 sys.stdout.write(
-                    f"YouTube cache: {_cache_path} — {video_count} {v_label}, "
-                    f"{transcript_count} {t_label}, {_size(_cache_path)}\n"
+                    f"YouTube cache: {_store_path} — {videos} {v_label}, "
+                    f"{transcripts} {t_label}, {_size(_store_path)}\n"
                 )
             else:
-                sys.stdout.write(f"YouTube cache: {_cache_path} — empty\n")
-            if _history_path.is_file():
-                report_count = ReportHistory(_history_path).count()
+                sys.stdout.write(f"YouTube cache: {_store_path} — empty\n")
+            report_count = ReportHistory(_store_path).count()
+            if report_count:
                 r_label = "report" if report_count == 1 else "reports"
                 sys.stdout.write(
-                    f"History: {_history_path} — {report_count} {r_label}, "
-                    f"{_size(_history_path)}\n"
+                    f"History: {_store_path} — {report_count} {r_label}, "
+                    f"{_size(_store_path)}\n"
                 )
             else:
-                sys.stdout.write(f"History: {_history_path} — empty\n")
+                sys.stdout.write(f"History: {_store_path} — empty\n")
 
         raise typer.Exit(0)
 
@@ -2083,7 +2089,7 @@ def main(
             _cache_hits.append(kind)
 
         _fetch_metadata, _fetch_transcript = youtube_fetchers(
-            resolve_cache_dir(), refresh=refresh, on_hit=_on_hit,
+            resolve_data_dir(), refresh=refresh, on_hit=_on_hit,
         )
         _fetch_kwargs = {
             "fetch_metadata": _fetch_metadata,

@@ -219,17 +219,12 @@ _WORD_VOCAB: dict[str, frozenset[str]] = {
         "mi", "mu", "ki", "de", "da",
         "ile", "ama", "daha", "cok", "iki",
     }),
-    "Japanese": frozenset({
-        "ga", "shi", "ni", "wa", "no",
-        "o", "de", "he", "ka", "mo",
-        "to", "ya", "ne", "na", "yo",
-    }),
-    "Korean": frozenset({
-        "ga", "i", "reul", "ui", "e",
-        "eseo", "ro", "wa", "gwa", "do",
-        "ne", "ya", "ha", "ha", "ha",
-    }),
 }
+# Japanese and Korean are detected by script, not by a romaji word vocab:
+# their romanised function words ("o", "de", "no", "a", "e"…) are the same
+# tokens as Portuguese/Spanish ones, and a Portuguese question like
+# "Qual o modelo de canivete mostrado no vídeo?" scored higher as Japanese
+# than as Portuguese — the chat answered in Japanese (user, 2026-12-07).
 
 
 def _strip_accents(text: str) -> str:
@@ -248,6 +243,15 @@ def _detect_question_language(text: str) -> str | None:
     """
     if not text:
         return None
+    # Scripts first: kana is Japanese, hangul is Korean.  Their romaji
+    # function words overlap with Portuguese/Spanish and used to be in the
+    # vocab, misclassifying Portuguese questions as Japanese (2026-12-07).
+    for ch in text:
+        code = ord(ch)
+        if 0x3040 <= code <= 0x30FF:  # kana
+            return "Japanese"
+        if 0x1100 <= code <= 0x11FF or 0xAC00 <= code <= 0xD7AF:
+            return "Korean"
     import string
     # Strip punctuation and accents
     cleaned = _strip_accents(text).translate(str.maketrans("", "", string.punctuation))

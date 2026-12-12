@@ -26,8 +26,8 @@ Pure (no I/O, no threads).  Every builder returns a dict with a ``"type"``:
 - ``chapters(chapters, video)`` → ``{"type": "chapters", "chapters": [{"start",
   "end", "title", "summary", "source", "url"}]}`` with ``url = video.url_at(start)``;
 - ``done(report, *, model, from_history, report_key=None, video_id=None,
-   cancelled=False)`` → ``{"type": "done", "report":
-   report.to_dict(), "model", "from_history", "analysis_lines", "pace": when the report has analysis and a transcript with lines, a dict with "average", "span", and "bars" (one per window); otherwise null, "cancelled": True when the run was stopped early and the report is partial (the sections gathered so far), else False}``;
+   cancelled=False, lang=None)`` → ``{"type": "done", "report":
+   report.to_dict(), "model", "from_history", "analysis_lines", "pace": when the report has analysis and a transcript with lines, a dict with "average", "span", and "bars" (one per window); otherwise null, "cancelled": True when the run was stopped early and the report is partial (the sections gathered so far), else False, "lang": the report's language code (None when unknown — 5d keys the analysis UI dictionary on it)}``;
 - ``error(message)`` → ``{"type": "error", "message"}``; ``cancelled()`` →
   ``{"type": "cancelled"}``.  ``TERMINAL = ("done", "error", "cancelled", "chat_done")``.
 - ``error_message(exc)``: what the CLI would say — ``TranscriptBlockedError`` →
@@ -185,6 +185,7 @@ def chapters(chapters_list: list[object], content: object) -> dict:
                 "title": c.title,
                 "summary": c.summary,
                 "source": c.source,
+                "translated_title": getattr(c, "translated_title", None),
                 "url": content.url_at(c.start),
             }
             for c in chapters_list
@@ -194,7 +195,7 @@ def chapters(chapters_list: list[object], content: object) -> dict:
 
 def done(report: object, *, model: str | None, from_history: bool,
          report_key: str | None = None, video_id: str | None = None,
-         cancelled: bool = False) -> dict:
+         cancelled: bool = False, lang: str | None = None) -> dict:
     _alines: list[str] = []
     if hasattr(report, "analysis") and report.analysis:
         from skim_this.render import analysis_lines as _al
@@ -229,6 +230,9 @@ def done(report: object, *, model: str | None, from_history: bool,
         "analysis_lines": _alines,
         "pace": _pace,
         "cancelled": cancelled,
+        # 5d: the report's language code (what the form picked / what the
+        # stored entry says) — the page's analysis UI dictionary keys on it.
+        "lang": lang,
     }
     if report_key is not None:
         result["report_key"] = report_key
