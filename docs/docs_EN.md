@@ -86,7 +86,7 @@ Accepted YouTube URLs: `youtube.com/watch?v=`, `/shorts/`, `/embed/`, `/live/`, 
 | `--debug` | — | off | Model config, source metadata and LLM prompts (truncated) |
 | `--debug-full` | — | off | Like `--debug` with complete prompts; implies `--debug` |
 | `--question` | `-q` | — | Ask a custom question about the video (repeatable, up to 10); answered in the output language |
-| `--analyze` | `-a` | — | Analyze the sentiment, tone and rhythm (a flag, no value; adds the `analysis` section); one extra LLM call, after the other sections |
+| `--analyze` | `-a` | — | Analyze the sentiment, tone and pacing (a flag, no value; adds the `analysis` section — the CLI asks three dimensions, the web page five); one extra LLM call, after the other sections |
 | `--video` | `-vd` | — | Explicit YouTube video ID or URL (overrides the positional) |
 | `--webpage` | `-wp` | — | Explicit webpage URL (overrides the positional); see [Sources](#sources) |
 | `--input-file` | `-if` | — | Local text file (overrides the positional); see [Sources](#sources) |
@@ -267,7 +267,7 @@ To show results, `skim_this.render` turns a `Report` into Markdown, JSON or plai
 With `sections=("summary", "chapters")`, `Report.chapters` holds one `ChapterSummary(start, end, title, summary,
 source)` per chapter, with a summary of one or two sentences in the output language (`source="youtube"`). A
 video without chapters gets the detected sections instead (`source="detected"`), or `[]`. Without `"chapters"` it
-is `None`. `parse_sections("sc")` reads the same `-s` format as the CLI and raises `SectionsError` for unknown items (`.unknown`, and `.reasons` with why each run of letters is invalid; `SECTION_CHOICES` lists the sections and their letters). `run(analysis_dimensions=…)` still takes any subset of `sentiment`, `tone`, `rhythm`; the CLI always asks for the three. `video.url_at(seconds)` gives the link to
+is `None`. `parse_sections("sc")` reads the same `-s` format as the CLI and raises `SectionsError` for unknown items (`.unknown`, and `.reasons` with why each run of letters is invalid; `SECTION_CHOICES` lists the sections and their letters). `run(analysis_dimensions=…)` takes any subset of the five dimensions (`sentiment`, `tone`, `structure`, `clarity`, `rhythm`); the CLI always asks the first three and the web page asks all five. `video.url_at(seconds)` gives the link to
 the video at that point (`https://www.youtube.com/watch?v=ID&t=Ns`); `render.chapter_section(chapters, video=…)`
 puts it on each chapter title line as `Line.link`.
 
@@ -417,7 +417,9 @@ the built-in `ThreadingHTTPServer` starts with a one-line warning on stderr, and
 `--server starlette` without the extra exits with code 2. Default port is 8765;
 `--no-browser` skips opening the browser. It listens on `127.0.0.1` only.
 
-**What the page does:** the run form (a tab per source — pasted text, a file you drop in, a webpage URL, a YouTube address — plus the sections, language, size, questions and two checkboxes: ignore the stored report, refetch the source), the report (the result appears as it is written, in tabs: Summary, Chapters, Analysis, Chat; the title bar offers Rerun and Copy as Markdown; Stop cancels it), and the stored reports on the left (newest first; a search box filters by title, channel and model, and two dropdowns filter by source and by model; rows of the same source can be grouped under one header, and an edit mode renames or deletes them). A request already in the history is shown from there, without the LLM; "Ignore the stored report" asks the model again. Only one summary runs at a time: Summarize while one is running shows the running one, and reloading the page during a run shows it again from the start. When no provider, base URL or model is chosen (all three empty), the page finds a running server like `skim 'URL'` does (see [Finding a server](#finding-a-server)): the provider list then shows `automatic`; the server used is shown as a notice; no server gives the same message as an error. When the analysis is asked for, the page also draws the speaking pace along the video (words per minute from the transcript, no model), with dashed lines at the chapters; a bar opens the video at that moment.
+**What the page does:** the run form (a tab per source — pasted text, a file you drop in, a webpage URL, a YouTube address — plus the sections, language, size, questions and two checkboxes: ignore the stored report, refetch the source), the report (the result appears as it is written, in tabs: Summary, Chapters, Analysis, Chat; the title bar offers Rerun, Discard and Copy as Markdown; Stop cancels it), and the stored reports on the left (newest first; a search box filters by title, channel and model, and two dropdowns filter by source and by model; rows of the same source can be grouped under one header, and an edit mode renames or deletes them). A request already in the history is shown from there, without the LLM; "Ignore the stored report" asks the model again. Only one summary runs at a time: Summarize while one is running shows the running one, and reloading the page during a run shows it again from the start. When no provider, base URL or model is chosen (all three empty), the page finds a running server like `skim 'URL'` does (see [Finding a server](#finding-a-server)): the provider list then shows `automatic`; the server used is shown as a notice; no server gives the same message as an error. When the analysis is asked for, the page also draws the speaking pace along the video (words per minute from the transcript, no model), with dashed lines at the chapters; a bar opens the video at that moment.
+
+**Follow-ups and actions:** the Chat tab answers questions about the report — about its content or the model's own knowledge; clicking an analysis card, or one of its feature chips, pre-fills a follow-up question in the report's language, and Clear chat deletes the conversation while keeping the report on screen. The title bar's Discard deletes the open report from the history, after a confirmation. The Chapters tab fills progressively, group by group, while the run continues; when the video has no chapters of its own the sections are detected from the transcript and the tab carries a notice saying so.
 
 ![The run form: a tab per source (Text, File, Webpage, YouTube), the sections, language, size and questions, and the stored reports on the left](screenshots/web-ui-new-report-form.png)
 
@@ -425,9 +427,9 @@ the built-in `ThreadingHTTPServer` starts with a one-line warning on stderr, and
 
 ![The chapters tab: each chapter with its start time and a short summary](screenshots/web-ui-chapters.png)
 
-![The analysis tab: sentiment, tone, rhythm and the speaking-pace chart along the video](screenshots/web-ui-analysis.png)
+![The analysis tab: the five dimension cards (sentiment, tone, structure, clarity, pacing) and the speaking-pace chart along the video](screenshots/web-ui-analysis.png)
 
-**Options:** `--port <n>`, `--server {starlette,stdlib}`, `--no-browser`. On the
+**Options:** `--port <n>`, `--server {starlette,stdlib}`, `--no-browser`, `--log`, `--log-file <path>`. On the
 page: the Settings button opens a panel with the settings (provider, API base
 URL, model listed from the server, max tokens, think, theme) stored in `web-settings.json`
 in the data folder; the CLI does not read these settings. The page remembers each
@@ -510,7 +512,7 @@ Everything else is deferred; the tables below list what is planned and what is n
 - Streaming with a single non-streaming fallback; chain of thought never shown
 - A reply limit per request (4096, 16384 with `--think`, or `--max-tokens` / `LLM_MAX_TOKENS`); answers without
   reasoning by default where the model allows it; notices for cut replies; a guard that stops replies that loop
-- Post-generation text analysis (sentiment, tone, rhythm) via `--analyze` / `-a`
+- Post-generation text analysis via `--analyze` / `-a` (the CLI asks sentiment, tone and pacing; the web page analyses five dimensions: sentiment, tone, structure, clarity, pacing)
 - `--debug` / `--debug-full`
 - A local YouTube cache (SQLite in the system cache folder): video info for 7 days, transcripts for good, so a
   video already seen does not go back to YouTube; `--refresh`, `--no-cache`, `SKIM_CACHE_DIR`
