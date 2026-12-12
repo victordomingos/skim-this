@@ -51,11 +51,15 @@ _FFMPEG_CMD = "ffmpeg"
 # ── helpers ─────────────────────────────────────────────────────────────────
 
 
-def _video_path(cache_dir: str | Path) -> Path | None:
+def video_file(video_id: str, cache_dir: str | Path) -> Path | None:
     """Path of the cached video file for *video_id*.
 
     Returns the first matching ``.mp4`` or ``.webm`` under
     ``cache_dir/videos/<video_id>.<ext>``, or ``None`` when not found.
+
+    (Prototype fix 2026-12-11: this took no *video_id* and raised NameError
+    on every call — the module had never actually run.  The videos themselves
+    now come from ``video_fetch.ensure_video``.)
     """
     if not cache_dir:
         return None
@@ -88,7 +92,7 @@ def generate_thumbnail(
     Uses ``ffmpeg -ss {ts} -i <cached_video> -frames:v 1 -q:v 2 <out>``.
     Returns the output path on success, ``None`` on failure.
     """
-    video = _video_path(cache_dir)
+    video = video_file(video_id, cache_dir)
     if video is None:
         return None
 

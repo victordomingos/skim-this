@@ -157,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         prune_session_logs(data_dir)
         print(f"skim this: logging to {log_file}", file=sys.stderr)
 
-    return serve(WebCore(server=server, data_dir=data_dir),
+    return serve(WebCore(server=server, data_dir=data_dir,
+                         cache_dir=config.cache_dir()),
                  server=server, port=args.port,
                  open_browser=not args.no_browser)

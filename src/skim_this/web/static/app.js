@@ -287,6 +287,23 @@ let chatVideoId = null;  // the last report's video_id (for legacy chat requests
 let chatReportKey = null;  // the last report's key (for task 11 chat requests)
 let inputHistory = [];  // text of each sent question (for up/down navigation)
 let inputHistoryIndex = -1;  // -1 = current unsent input; 0..len-2 = history position
+// The recall history belongs to the view (user, 2026-12-12): entering a
+// report view snapshots it — the view's own entries ([Source], the initial
+// questions, the stored conversation, what was typed there) land after the
+// snapshot — and "New Chat" restores it, so a context-free chat never
+// recalls another conversation's questions.  What was typed before entering
+// the view survives.
+let inputHistoryBase = null;
+function beginReportInputs() {
+  if (inputHistoryBase !== null) inputHistory = inputHistoryBase.slice();
+  inputHistoryBase = inputHistory.slice();
+  inputHistoryIndex = -1;
+}
+function endReportInputs() {
+  if (inputHistoryBase !== null) inputHistory = inputHistoryBase.slice();
+  inputHistoryBase = null;
+  inputHistoryIndex = -1;
+}
 let chapterMap = new Map();  // chapter element → 1-based index (rebuilt per draw())
 
 // Query chat DOM refs (runs after defer loads the script post-DOM-parse).
@@ -1992,9 +2009,17 @@ if (newChatBtn) {
       mainContent.appendChild(chatSection);
     }
     if (chatSection) chatSection.hidden = false;
-    // Clear chat history for a fresh conversation.
-    state.chatMessages = [];
-    if (chatMessages) chatMessages.replaceChildren();
+    // A fresh conversation (user, 2026-12-12): the whole view state resets,
+    // the report included — draw() renders the report's initial questions
+    // before the follow-ups, so leaving it in state made its questions
+    // reappear above a context-free chat's first exchange.  The questions
+    // live on in the report (openStored resets state when one is opened
+    // again, so nothing is lost).
+    state = SkimView.initial();
+    // The recall history goes back to the snapshot taken when the report
+    // view started (user, 2026-12-12): the report's questions and its
+    // [Source] line never recall in a context-free chat.
+    endReportInputs();
     chatHasQuestions = false;
     chatReportKey = null;
     chatVideoId = null;
@@ -2005,6 +2030,10 @@ if (newChatBtn) {
     markActiveStoredRow();
     if (chatSend) chatSend.disabled = false;
     updateChatButtons();
+    // Re-render the cleared conversation: draw() empties #chat-messages and
+    // brings back the empty-state hint — the previous view's bubbles (the
+    // report's questions included) must not linger on screen.
+    draw();
     // Focus the chat input.
     if (chatInput) chatInput.focus();
   });
@@ -2815,7 +2844,10 @@ runForm.addEventListener("submit", (event) => {
   setPhase("busy");
 
   // Capture the original source text (first thing user submitted)
-  // so up-arrow can navigate back to it from any chat question.
+  // so up-arrow can navigate back to it from any chat question.  The run is
+  // a report view: the recall history takes its snapshot here (user,
+  // 2026-12-12).
+  beginReportInputs();
   const source = getSourceText();
   if (source !== null) {
     inputHistory.unshift(source);
@@ -2942,7 +2974,9 @@ runForm.addEventListener("submit", (event) => {
 
 // Submit a file's content (async callback for file tab)
 function submitFromFile(file, fileText) {
-  // Prepend source text for up-arrow navigation.
+  // Prepend source text for up-arrow navigation.  A file run is a report
+  // view like any other (user, 2026-12-12).
+  beginReportInputs();
   const source = "[File] " + (file.name || "untitled");
   inputHistory.unshift(source);
   inputHistoryIndex = -1;
@@ -4620,6 +4654,9 @@ function openStored(key) {
   source = null;
   jobId = null;
   state = SkimView.initial();
+  // The report is a recall view: the history takes its snapshot before the
+  // report's own entries land (user, 2026-12-12).
+  beginReportInputs();
   pillError = false;  // opening a stored report is not a failed run
   pillErrorMessage = "";
   // The row of this stored report keeps the "frozen glass" highlight while
@@ -5084,9 +5121,13 @@ function fillRunForm(data) {
   }
   setOptions(
     langSelect,
-    [{ value: "", label: "default" }].concat(
+    // "Default" capitalised (user, 2026-12-12): the first option reads like
+    // a setting's value, not a sentence's.
+    [{ value: "", label: "Default" }].concat(
       data.choices.languages.map((l) => ({ value: l.code, label: l.name }))),
-    data.saved.lang || "");
+    // A saved "pt-pt" (the old duplicate option for European Portuguese)
+    // selects "pt" — the same language, one option (user, 2026-12-12).
+    data.saved.lang === "pt-pt" ? "pt" : (data.saved.lang || ""));
   setOptions(
     sizeSelect,
     data.choices.sizes.map((s) => ({ value: s, label: s.toUpperCase() })),

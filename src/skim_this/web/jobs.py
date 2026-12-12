@@ -498,13 +498,30 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
             if not chapters_emitted[0]:
                 emit(events.chapters(report.chapters, _content))
             # 51 web: schedule async thumbnail generation for each chapter.
+            # Prototype (2026-12-11, option a): fetch a low-quality copy
+            # first so the frames exist at all.  Timestamps use the same
+            # 30-second buckets the chapter cards request (app.js: the href
+            # carries whole seconds from url_at, bucketed at t/30).
             from . import chapter_thumbnails as _ct
+            from . import video_fetch as _vf
             import threading as _th
             def _gen_thumbs() -> None:
+                try:
+                    _vf.ensure_video(
+                        _content.video_id,
+                        f"https://www.youtube.com/watch?v={_content.video_id}",
+                        cache_dir)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    pass  # silent: the cooldown prevents retry storms
+                seen: set[int] = set()
                 for ch in report.chapters:
+                    bucket = int(ch.start // 30) * 30
+                    if bucket in seen:
+                        continue
+                    seen.add(bucket)
                     try:
                         _ct.generate_thumbnail(
-                            _content.video_id, ch.start, cache_dir)
+                            _content.video_id, bucket, cache_dir)
                     except Exception:  # pylint: disable=broad-exception-caught
                         pass  # missing ffmpeg, no cached video, etc.
             _th.Thread(target=_gen_thumbs, daemon=True, name="thumb-gen").start()

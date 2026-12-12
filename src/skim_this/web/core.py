@@ -70,6 +70,21 @@ _STATIC_TYPES = {
 }
 
 
+def _language_choices(languages: Mapping[str, str]) -> list[dict[str, str]]:
+    """The form's language options: *languages* in order, deduplicated by
+    name — "pt" and "pt-pt" both read "European Portuguese" and the select
+    showed the same option twice (user, 2026-12-12).  The first code wins;
+    the aliases stay valid codes elsewhere (validation, resolution, CLI)."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for code, name in languages.items():
+        if name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        out.append({"code": code, "name": name})
+    return out
+
+
 @dataclass
 class Response:
     """A finished HTTP response: *status*, *headers* (any case), *body*.
@@ -262,6 +277,23 @@ class WebCore:
             except OSError:
                 pass
 
+        # Prototype (2026-12-11, option b): nothing cached — fetch a
+        # low-quality copy and generate on the spot.  The first image
+        # request of an old report pays for the download (a few MB);
+        # failures and cooldowns stay a silent 404 (the card drops the img).
+        from . import video_fetch as _vf
+        if _vf.ensure_video(
+                video_id,
+                f"https://www.youtube.com/watch?v={video_id}",
+                self.cache_dir) is not None:
+            gen = ct.generate_thumbnail(video_id, timestamp, self.cache_dir)
+            if gen is not None and gen.is_file():
+                try:
+                    body = gen.read_bytes()
+                    return Response(200, self._headers("image/jpeg", api=True), body)
+                except OSError:
+                    pass
+
         return self._error(404, "not found", api=True)
 
     # ── the checks and the responses ────────────────────────────────────────
@@ -349,7 +381,11 @@ class WebCore:
             "api_key": "set" if key != config.DEFAULT_API_KEY else "not set",
             "providers": providers,
             "choices": {
-                "languages": [{"code": code, "name": name} for code, name in LANGUAGES.items()],
+                # Deduplicated by name: "pt" and "pt-pt" both read "European
+                # Portuguese" and the form showed the same option twice (user,
+                # 2026-12-12).  The first code wins; the aliases stay valid
+                # codes (validation, resolve_language_name, the CLI).
+                "languages": _language_choices(LANGUAGES),
                 "sizes": list(SIZES),
                 "sections": [{"name": name, "letter": letter} for name, letter in zip(SECTIONS, LETTERS)],
                 "analysis": ["sentiment", "tone", "rhythm", "structure", "clarity"],
