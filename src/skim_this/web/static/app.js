@@ -3551,54 +3551,14 @@ if (reportDiscard) {
   });
 }
 
-// Copy as Markdown: collect the visible report content and copy to clipboard.
+// Copy as Markdown: build the markdown from the report's state (not from
+// the DOM — Área 28, 2026-12-13): the raw text keeps the model's
+// formatting, the chapters carry timestamped links, the metadata (channel,
+// duration, model, language) is included, and the chat panel (initial
+// questions + the conversation) — the old textContent scrape lost all of it.
 if (reportCopyMd) {
   reportCopyMd.addEventListener("click", () => {
-    // Gather text from all report panels (active tab's content).
-    const panels = ["summary-panel", "chapters-panel", "analysis-panel", "chat-panel"];
-    let mdText = "";
-
-    for (const panelId of panels) {
-      const panel = document.getElementById(panelId);
-      if (!panel || panel.hidden) continue;
-
-      // Skip the chat-panel (handled separately as it contains the chat input UI).
-      if (panelId === "chat-panel") continue;
-
-      const text = panel.textContent;
-      if (text.trim()) {
-        // Determine the heading based on the panel name.
-        let heading;
-        if (panelId === "summary-panel") heading = "Summary";
-        else if (panelId === "chapters-panel") heading = "Chapters";
-        else if (panelId === "analysis-panel") heading = "Analysis";
-        else continue;
-
-        mdText += "\n### " + heading + "\n\n" + text.trim() + "\n\n";
-      }
-    }
-
-    // Add report title if present.
-    const titleEl = document.getElementById("report-title");
-    if (titleEl && titleEl.textContent.trim()) {
-      mdText = "# " + titleEl.textContent.trim() + "\n\n" + mdText;
-    }
-
-    // Add video metadata if present (header section has a data attribute we can use).
-    const header = document.querySelector(".video-header");
-    if (header) {
-      const info = header.querySelector(".header-info");
-      if (info) {
-        const lines = Array.from(info.querySelectorAll(".header-meta, .header-stats, .header-extra")).map(el => el.textContent).filter(t => t.trim());
-        if (lines.length) {
-          mdText += "**Video:**\n\n";
-          for (const line of lines) {
-            mdText += "- " + line + "\n";
-          }
-          mdText += "\n";
-        }
-      }
-    }
+    const mdText = SkimView.toMarkdown(state);
 
     if (mdText.trim()) {
       navigator.clipboard.writeText(mdText.trim()).then(() => {

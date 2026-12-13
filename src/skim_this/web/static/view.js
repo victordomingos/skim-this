@@ -395,6 +395,7 @@
                           // questions stream)
       chatMessages: [],   // [{role: "user"|"assistant", text}] chat bubbles
       chatActive: false,  // true while a chat job is running
+      analysisLines: null,  // the done event's analysis lines (Área 28: the copy)
     };
   }
 
@@ -466,6 +467,7 @@
           reportLang: event.lang || null,  // 5d: keys the analysis UI dictionary
           content: mergedContent,
           pace: event.pace ?? null,
+          analysisLines: event.analysis_lines || null,  // Área 28: the copy
           chatMessages: [],  // clear interim messages; reportSections reads from report
           chatActive: false,
         };
@@ -1549,6 +1551,151 @@
     return out;
   }
 
+  // Área 28 (2026-12-13): the report as markdown, built from the state —
+  // "Copy as Markdown" no longer scrapes the DOM (textContent lost the
+  // model's formatting, the chapter links, the metadata and the whole chat
+  // panel).  The shape mirrors the CLI's markdown (render/markdown.py) plus
+  // what only the page has: the model and the conversation.
+  function conversationPairs(state, r) {
+    const msgs = state.chatMessages || [];
+    if (msgs.length) {
+      // The live/replayed bubbles: a user message opens a pair, the next
+      // assistant message closes it.
+      const pairs = [];
+      let q = null;
+      for (const m of msgs) {
+        if (m.role === "user") {
+          if (q !== null) pairs.push([q, ""]);
+          q = String(m.text || "");
+        } else if (q !== null) {
+          pairs.push([q, String(m.text || "")]);
+          q = null;
+        }
+      }
+      if (q !== null) pairs.push([q, ""]);  // an unanswered last question
+      return pairs;
+    }
+    const hist = r && r.conversation_history;
+    if (Array.isArray(hist)) {
+      return hist
+        .filter((p) => p && (p.question || p.answer))
+        .map((p) => [String(p.question || ""), String(p.answer || "")]);
+    }
+    return [];
+  }
+
+  function toMarkdown(state) {
+    const r = state.report;
+    if (!r) return "";  // no stored/done report: nothing to copy
+    const out = [];
+    const c = r.content || state.content || null;
+
+    // # Title, then the meta line — the CLI's shape.
+    if (c) {
+      const title = String(c.translated_title || c.title || "").trim();
+      if (title) out.push("# " + title, "");
+      const meta = [];
+      if (c.channel) meta.push("**" + c.channel + "**");
+      if (c.duration) meta.push(formatLength(c.duration));
+      if (r.chapters && r.chapters.length) {
+        meta.push(r.chapters.length === 1 ? "1 chapter" : r.chapters.length + " chapters");
+      }
+      if (c.upload_date) meta.push(String(c.upload_date));
+      if (c.video_id) {
+        meta.push("[" + c.video_id + "](https://youtube.com/watch?v=" + c.video_id + ")");
+      }
+      if (meta.length) out.push(meta.join(" · "), "");
+    }
+    const head = [];
+    if (r.transcript) {
+      head.push("*" + r.transcript.word_count + " words* (" + r.transcript.language + ")");
+    }
+    const model = (state.terminal && state.terminal.model)
+      || (state.history && state.history.model);
+    if (model) head.push("Model: " + model);
+    if (head.length) out.push(head.join(" · "), "");
+
+    // Summary + key points: the raw text keeps the model's markdown.
+    if (r.summary) out.push("## Summary", "", String(r.summary), "");
+    if (r.keypoints && r.keypoints.length) {
+      out.push("## Key Points", "");
+      for (const k of r.keypoints) out.push("- " + String(k));
+      out.push("");
+    }
+
+    // Chapters: timestamped links + the summary on the next line (the CLI's
+    // hard break: two trailing spaces).
+    if (Array.isArray(r.chapters)) {
+      out.push("## " + chaptersHeading(r.chapters), "");
+      if (r.chapters.length) {
+        for (const ch of r.chapters) {
+          const dur = formatLength(ch.end - ch.start);
+          const name = ch.translated_title
+            ? `${ch.translated_title} (${ch.title}) — ${dur}`
+            : `${ch.title} (${dur})`;
+          const line = `- **[${formatTime(ch.start)}](${ch.url || ""})** ${name}`;
+          if (ch.summary) {
+            out.push(line + "  ", "  " + String(ch.summary));
+          } else {
+            out.push(line);
+          }
+        }
+      } else {
+        out.push("*No chapters in this video.*");
+      }
+      out.push("");
+    }
+
+    // Questions: the report's initial ones.
+    if (r.questions && r.questions.length) {
+      out.push("## Questions", "");
+      for (const q of r.questions) {
+        out.push("### " + String(q.question || ""), "");
+        if (q.answer) out.push(String(q.answer), "");
+      }
+    }
+
+    // Chat: the conversation (live bubbles, else the stored pairs).
+    const pairs = conversationPairs(state, r);
+    if (pairs.length) {
+      out.push("## Chat", "");
+      for (const [q, a] of pairs) {
+        out.push("### " + q, "");
+        if (a) out.push(a, "");
+      }
+    }
+
+    // Analysis: the server's lines (sentiment/tone/pacing) + structure and
+    // clarity (which analysis_lines does not cover).
+    if (r.analysis && Object.keys(r.analysis).length) {
+      out.push("## Analysis", "");
+      for (const line of (state.analysisLines || [])) out.push("- " + String(line));
+      const st = r.analysis.structure;
+      if (st && typeof st === "object") {
+        const bits = [];
+        if (st.closure_label || st.closure) bits.push(String(st.closure_label || st.closure));
+        if (Array.isArray(st.outline) && st.outline.length) {
+          bits.push("outline: " + st.outline.join(" → "));
+        }
+        if (st.notes) bits.push(String(st.notes));
+        if (bits.length) out.push("- Structure: " + bits.join(" — "));
+      }
+      const cl = r.analysis.clarity;
+      if (cl && typeof cl === "object") {
+        const bits = [];
+        if (cl.level_label || cl.level) bits.push(String(cl.level_label || cl.level));
+        if (cl.notes) bits.push(String(cl.notes));
+        if (Array.isArray(cl.examples) && cl.examples.length) {
+          bits.push("e.g. " + cl.examples.join("; "));
+        }
+        if (bits.length) out.push("- Clarity: " + bits.join(" — "));
+      }
+      out.push("");
+    }
+
+    return out.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
+  }
+
   function blocks(state) {
     const content = state.content !== null ? state.content : state.report ? state.report.content : null;
     // Transcript from the early "transcript" event (structured data with lines),
@@ -1580,6 +1727,7 @@
     formatCount,
     markdownLines,
     markdownBlocks,
+    toMarkdown,     // Área 28: the report as markdown, from the state
     elaborateQuestion,
     paceFact,
     deviceQuestion,
