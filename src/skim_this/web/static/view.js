@@ -398,6 +398,7 @@
       analysisLines: null,  // the done event's analysis lines (Área 28: the copy)
       reportKey: null,    // the stored report's key (Área 29: the translate button)
       translation: null,  // the report's transcript translation (Área 29c: the popup)
+      descriptionTranslation: null,  // the report's description translation (Área 29: the description popup)
     };
   }
 
@@ -472,6 +473,7 @@
           analysisLines: event.analysis_lines || null,  // Área 28: the copy
           reportKey: event.report_key || null,  // Área 29: the translate button
           translation: (event.report && event.report.translation) || null,  // Área 29c: a stored translation
+          descriptionTranslation: (event.report && event.report.description_translation) || null,  // Área 29: a stored description translation
           chatMessages: [],  // clear interim messages; reportSections reads from report
           chatActive: false,
         };
@@ -517,7 +519,12 @@
       case "translate_done":
         // Área 29c: the popup's translation job ended — the translation (or
         // null when the languages match) stays on the state, so a popup
-        // reopened for the same report keeps it.
+        // reopened for the same report keeps it.  The description popup
+        // (what="description") carries {"language", "text"}; the transcript
+        // one carries the transcript dict.
+        if (event.what === "description") {
+          return { ...state, descriptionTranslation: (event.translation && event.translation.text) || null };
+        }
         return { ...state, translation: event.translation || null };
       default:
         return state; // unknown type: the same state back

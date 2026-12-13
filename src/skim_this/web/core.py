@@ -842,11 +842,12 @@ class WebCore:
         return self._json(202, {"job": job.id})
 
     def _translate(self, body: bytes, lower: dict) -> Response:
-        """POST /api/translate: the transcript translation job (Área 29).
+        """POST /api/translate: the translation job (Área 29).
 
-        Body: ``{"report_key": "..."}``.  Starts the job — 202 with the job
-        id (the popup follows its own EventSource) — 404 when no report
-        exists under the key, 409 while another job runs.
+        Body: ``{"report_key": "...", "what": "transcript"|"description"}``
+        (``what`` defaults to ``"transcript"``).  Starts the job — 202 with
+        the job id (the popup follows its own EventSource) — 404 when no
+        report exists under the key, 409 while another job runs.
         """
         try:
             data = json.loads(body)
@@ -858,6 +859,9 @@ class WebCore:
         report_key = str(data.get("report_key") or "")
         if not report_key:
             return self._json(400, {"error": "missing report_key"})
+        what = str(data.get("what") or "transcript")
+        if what not in ("transcript", "description"):
+            return self._json(400, {"error": "bad request"})
 
         from skim_this.service import open_history
         store = open_history(self.data_dir)
@@ -866,7 +870,7 @@ class WebCore:
 
         from .jobs import Busy, TranslateSpec
         try:
-            job = self._jobs.start(TranslateSpec(report_key=report_key))
+            job = self._jobs.start(TranslateSpec(report_key=report_key, what=what))
         except Busy as exc:
             return self._json(409, {"error": "busy", "job": exc.job_id})
         return self._json(202, {"job": job.id})

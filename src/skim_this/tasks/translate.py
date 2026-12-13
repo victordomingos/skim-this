@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ("build_prompt", "parse", "chunk_lines",
+__all__ = ("build_prompt", "parse", "chunk_lines", "build_description_prompt",
            "CHUNK_MAX_CHARS", "CHUNK_MAX_LINES")
 
 # One chunk per LLM call: bounded by characters (the budget machinery's
@@ -36,6 +36,18 @@ def build_prompt(language: str, lines: list[str]) -> str:
         "Keep names and terms that are usually left untranslated. No "
         "meta-commentary, no explanations.\n\n"
         f"{numbered}"
+    )
+
+
+def build_description_prompt(language: str, description: str) -> str:
+    """The description translation request (Área 29): one call — a description
+    is free text, not lines.  URLs and timestamps must survive (the popup
+    turns them into links); only the words change."""
+    return (
+        f"Translate this video description into {language}. Keep URLs, "
+        "timestamps and line breaks exactly as they are — only the words "
+        "change. No meta-commentary, no explanations.\n\n"
+        f"{description}"
     )
 
 

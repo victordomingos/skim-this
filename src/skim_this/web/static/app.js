@@ -718,8 +718,13 @@ function transcriptWindows(lines, chapters) {
         windows.push({ kind: "bucket", tail: true, start: windowStart, end: chapterStart });
       }
       // Chapter bucket: from the chapter start (when split) or the window
-      // start (when the short tail stays inside) to `end`.
-      windows.push({ kind: "chapter", start: split ? chapterStart : windowStart, end, title: chapter.title });
+      // start (when the short tail stays inside) to `end`.  Both title
+      // versions travel with the window: the stored one and the report's
+      // translation (null when there is none) — the popup shows the one
+      // matching the text version on screen (Área 29c).
+      windows.push({ kind: "chapter", start: split ? chapterStart : windowStart, end,
+                     title: chapter.title,
+                     translatedTitle: chapter.translated_title || null });
       lastChapterShown = chapters.indexOf(chapter);
       // Skip every line the chapter bucket consumed (the lines are time-sorted).
       while (i < lines.length && lineStart(lines[i]) < end) i++;
@@ -964,14 +969,22 @@ function showTranscriptPopup(lines, chapters, language, videoUrl, opts) {
       if (win.tail && !text) continue;  // an empty pre-chapter tail adds nothing
       if (side) {
         if (win.kind === "chapter") {
-          // The chapter heading spans both columns, with its real start.
+          // The chapter heading follows the versions on screen: one cell
+          // per column — the original title over the original text, the
+          // translated one over the translation (the timestamp sits in the
+          // text row below, aligned per column).  Without a translated
+          // title the heading spans both columns as a single title.
           const head = document.createElement("div");
-          head.className = "transcript-side-chapter";
-          const titleDiv = document.createElement("div");
-          titleDiv.className = "transcript-chapter-title";
-          titleDiv.textContent = win.title;
-          head.appendChild(titleDiv);
-          head.appendChild(makeTimestamp(win.start, videoUrl));
+          head.className = win.translatedTitle
+            ? "transcript-side-chapter transcript-side-chapter-cols"
+            : "transcript-side-chapter";
+          const titles = win.translatedTitle ? [win.title, win.translatedTitle] : [win.title];
+          for (const t of titles) {
+            const titleDiv = document.createElement("div");
+            titleDiv.className = "transcript-side-chapter-title";
+            titleDiv.textContent = t;
+            head.appendChild(titleDiv);
+          }
           container.appendChild(head);
         }
         const row = document.createElement("div");
@@ -983,11 +996,14 @@ function showTranscriptPopup(lines, chapters, language, videoUrl, opts) {
         const bucketDiv = document.createElement("div");
         bucketDiv.className = "transcript-bucket" + (win.kind === "chapter" ? " transcript-chapter-bucket" : "");
         if (win.kind === "chapter") {
-          // Chapter bucket: the title on its own full width row, then the
-          // timestamp (the chapter's real start) and the text.
+          // Chapter bucket: the title on its own full width row — the one
+          // matching the text on screen (translation view: the report's
+          // translated title when there is one) — then the timestamp (the
+          // chapter's real start) and the text.
+          const titleText = (mode === "translated" && win.translatedTitle) ? win.translatedTitle : win.title;
           const titleDiv = document.createElement("div");
           titleDiv.className = "transcript-chapter-title";
-          titleDiv.textContent = win.title;
+          titleDiv.textContent = titleText;
           bucketDiv.appendChild(titleDiv);
           bucketDiv.appendChild(makeTimestamp(win.start, videoUrl));
           const contentDiv = document.createElement("div");
@@ -1023,29 +1039,20 @@ function showTranscriptPopup(lines, chapters, language, videoUrl, opts) {
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
 }
-// Open a modal popup showing the full original video description.
-function showDescriptionPopup(text, videoUrl) {
-  if (!text || !text.trim()) return;
-  const overlay = document.createElement("div");
-  overlay.className = "transcript-overlay";
-  overlay.setAttribute("role", "dialog");
-  overlay.setAttribute("aria-label", "Original video description");
-
-  const modal = document.createElement("div");
-  modal.className = "transcript-modal";
-
-  const heading = document.createElement("h3");
-  heading.textContent = "Original Description";
-  modal.appendChild(heading);
-
-  const body = document.createElement("div");
-  body.className = "transcript-body";
+// The description as elements: URLs and timestamps become links (a single
+// <p>, pre-wrap — the description is free text).  Both the original and the
+// translation render through it (Área 29: the description popup).
+function descriptionParagraph(text, videoUrl) {
+  const p = document.createElement("p");
+  p.className = "transcript-desc";
+  p.style.whiteSpace = "pre-wrap";
 
   // Parse the description text to find URLs and timestamps,
   // converting them to clickable links.
   const urlRe = /https?:\/\/[^\s<>"'`]+/g;
   const tsRe = /(?<!\d:)(\d{1,2}:\d{2})(?!\d)/g;
-  let m, lastEnd = 0, matches = [];
+  let m, lastEnd = 0;
+  const matches = [];
 
   // Collect URLs with their ranges.
   urlRe.lastIndex = 0;
@@ -1084,9 +1091,7 @@ function showDescriptionPopup(text, videoUrl) {
 
   matches.sort((a, b) => a.start - b.start);
 
-  // Build DOM: text nodes and anchor elements in a single <p>.
-  const p = document.createElement("p");
-  p.style.whiteSpace = "pre-wrap";
+  // Build the paragraph: text nodes and anchor elements in order.
   for (const match of matches) {
     if (match.start > lastEnd) {
       p.appendChild(document.createTextNode(text.slice(lastEnd, match.start)));
@@ -1120,7 +1125,177 @@ function showDescriptionPopup(text, videoUrl) {
   if (lastEnd < text.length) {
     p.appendChild(document.createTextNode(text.slice(lastEnd)));
   }
-  body.appendChild(p);
+  return p;
+}
+
+// Open a modal popup showing the full original video description.
+// opts (Área 29): {reportKey, translation} — the stored report's key (the
+// translate button's job) and an already-stored translation (the text).  The
+// header gains the Original | Translation | Side by side control once a
+// translation exists; without one it offers "Get translation" (the model,
+// in one call — a description has no tracks, so no progress chunks).  The
+// description's own language is not known, so there is no same-language
+// check: the button is always offered when there is a report to store under.
+function showDescriptionPopup(text, videoUrl, opts) {
+  if (!text || !text.trim()) return;
+  opts = opts || {};
+  const reportKey = opts.reportKey || null;
+  let translation = opts.translation || null;  // the translated text (a string)
+  let mode = "original";        // "original" | "translated" | "side"
+  let translating = false;      // the job runs
+  let statusText = "";          // the controls' status line (errors)
+  let translateSource = null;   // the popup's EventSource (null: none)
+
+  const overlay = document.createElement("div");
+  overlay.className = "transcript-overlay";
+  overlay.setAttribute("role", "dialog");
+  overlay.setAttribute("aria-label", "Original video description");
+
+  const modal = document.createElement("div");
+  modal.className = "transcript-modal";
+
+  const heading = document.createElement("h3");
+  heading.textContent = "Original Description";
+  modal.appendChild(heading);
+
+  const controls = document.createElement("div");
+  controls.className = "transcript-controls";
+  modal.appendChild(controls);
+
+  const body = document.createElement("div");
+  body.className = "transcript-body";
+
+  function renderControls() {
+    controls.replaceChildren();
+    modal.classList.toggle("transcript-modal-side", mode === "side");
+    if (translation) {
+      // The segmented control: Original | Translation | Side by side.
+      const seg = document.createElement("div");
+      seg.className = "transcript-seg";
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-label", "Description view");
+      const choices = [["original", "Original"], ["translated", "Translation"], ["side", "Side by side"]];
+      for (const [value, label] of choices) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "transcript-seg-btn" + (mode === value ? " active" : "");
+        b.textContent = label;
+        b.setAttribute("aria-pressed", mode === value ? "true" : "false");
+        b.disabled = translating;
+        b.addEventListener("click", () => {
+          if (mode === value) return;
+          mode = value;
+          renderControls();
+          renderBody();
+        });
+        seg.appendChild(b);
+      }
+      controls.appendChild(seg);
+    } else if (reportKey) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "transcript-translate-btn";
+      btn.textContent = translating ? "Translating…" : "Get translation";
+      btn.disabled = translating;
+      btn.addEventListener("click", startTranslation);
+      controls.appendChild(btn);
+    }
+    if (statusText) {
+      const st = document.createElement("span");
+      st.className = "transcript-status";
+      st.textContent = statusText;
+      controls.appendChild(st);
+    }
+  }
+
+  function startTranslation() {
+    if (translating || !reportKey) return;
+    translating = true;
+    statusText = "";
+    renderControls();
+    fetch("/api/translate", {
+      method: "POST",
+      headers: { "X-Skim-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({ report_key: reportKey, what: "description" }),
+    })
+      .then((r) => r.json().then((d) => ({ status: r.status, d })))
+      .then(({ status, d }) => {
+        if (status === 202 && d && d.job) {
+          attachTranslateStream(d.job);
+          return;
+        }
+        translating = false;
+        statusText = status === 409
+          ? "A run is already in progress — wait for it and try again."
+          : (d && d.error) || "Could not start the translation.";
+        renderControls();
+      })
+      .catch(() => {
+        translating = false;
+        statusText = "Could not reach the server.";
+        renderControls();
+      });
+  }
+
+  function attachTranslateStream(jobId) {
+    const src = new EventSource("/api/events/" + jobId);
+    translateSource = src;
+    src.addEventListener("translate_done", (event) => {
+      if (translateSource !== src || typeof event.data !== "string") return;
+      const e = JSON.parse(event.data);
+      if (e.what !== "description") return;  // not this popup's job
+      src.close();
+      translateSource = null;
+      translating = false;
+      // The state keeps the translation: a reopened popup has it.
+      state = SkimView.reduce(state, e);
+      if (e.translation && e.translation.text) {
+        translation = e.translation.text;
+        mode = "original";  // the default after translating (the user switches by hand)
+        statusText = "";
+      } else {
+        statusText = "No translation available.";
+      }
+      renderControls();
+      renderBody();
+    });
+    src.addEventListener("error", (event) => {
+      // The job's own error event (a string data); the EventSource's own
+      // connection error (no data) changes nothing — the browser reconnects.
+      if (translateSource !== src || typeof event.data !== "string") return;
+      const e = JSON.parse(event.data);
+      src.close();
+      translateSource = null;
+      translating = false;
+      statusText = (e && e.message) || "Translation failed.";
+      renderControls();
+    });
+  }
+
+  function renderBody() {
+    body.replaceChildren();
+    body.className = "transcript-body" + (mode === "side" ? " transcript-side" : "");
+    if (mode === "side") {
+      // Two aligned columns: the original on the left, the translation on
+      // the right (each parses its own URLs and timestamps into links).
+      const row = document.createElement("div");
+      row.className = "transcript-side-row";
+      const left = document.createElement("div");
+      left.className = "transcript-side-cell";
+      left.appendChild(descriptionParagraph(text, videoUrl));
+      const right = document.createElement("div");
+      right.className = "transcript-side-cell";
+      right.appendChild(descriptionParagraph(translation, videoUrl));
+      row.appendChild(left);
+      row.appendChild(right);
+      body.appendChild(row);
+    } else {
+      body.appendChild(descriptionParagraph(mode === "translated" ? translation : text, videoUrl));
+    }
+  }
+
+  renderControls();
+  renderBody();
   modal.appendChild(body);
 
   const closeBtn = document.createElement("button");
@@ -1133,7 +1308,6 @@ function showDescriptionPopup(text, videoUrl) {
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
 }
-
 // Chapter sources, in preference order: the chapters event (state.chapters),
 // the metadata event (block.chapters — YouTube metadata), then the chapters
 // stored on the report (state.report.chapters).  A stored report opened from
@@ -1531,7 +1705,10 @@ function renderResultBlocks(state, blocks) {
         descLink.textContent = "View original description";
         descLink.addEventListener("click", (e) => {
           e.preventDefault();
-          showDescriptionPopup(block.description, block.video_url);
+          showDescriptionPopup(block.description, block.video_url, {
+            reportKey: state.reportKey,
+            translation: state.descriptionTranslation,
+          });
         });
         info.appendChild(descLink);
       }
@@ -1931,7 +2108,10 @@ function renderReportTabs({ sections }) {
           descLink.textContent = "View original description";
           descLink.addEventListener("click", (e) => {
             e.preventDefault();
-            showDescriptionPopup(block.description, block.video_url);
+            showDescriptionPopup(block.description, block.video_url, {
+            reportKey: state.reportKey,
+            translation: state.descriptionTranslation,
+          });
           });
           info.appendChild(descLink);
         }

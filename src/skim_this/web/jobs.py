@@ -937,6 +937,54 @@ def _same_base_lang(a: "str | None", b: "str | None") -> bool:
     return ba == bb
 
 
+def _translate_description(report: Any, target_code: str, target_name: str,
+                           emit: "Callable[[dict], None]", cancel: "threading.Event",
+                           history_store: Any, entry: Any, settings: Any) -> None:
+    """The description translation (Área 29, the popup's button).
+
+    One model call — a description is free text, not lines, and has no
+    tracks.  A stored translation answers immediately (idempotent); the
+    result is stored on the report row, so a reopened report has it.  The
+    description's own language is not known, so there is no same-language
+    guard (unlike the transcript): the button is always offered and the
+    model returns what it returns.
+    """
+    from skim_this.tasks import translate as translate_task
+
+    if report.description_translation:
+        emit(events.translate_done(
+            {"language": target_code, "text": report.description_translation},
+            source="stored", what="description"))
+        return
+
+    description = getattr(report.content, "description", None) or ""
+    if not description.strip():
+        emit(events.error("This report has no description to translate."))
+        return
+
+    llm = start_llm(settings, think=False, make=make_llm, cancel=cancel)
+    try:
+        system = ("You translate video descriptions. Output only the translated "
+                  "description — no preamble, no explanations.")
+        prompt = translate_task.build_description_prompt(target_name, description)
+        reply = llm.complete(system, prompt)
+        text = (reply or "").strip()
+        if not text:
+            emit(events.error("The model returned an empty translation."))
+            return
+        report.description_translation = text
+        _save_translation(history_store, entry, report)
+        emit(events.translate_done({"language": target_code, "text": text},
+                                   source="model", what="description"))
+    except Cancelled:
+        # Stop: propagate — the job ends with its ``cancelled`` terminal.
+        raise
+    except Exception as exc:
+        emit(events.error(events.error_message(exc)))
+    finally:
+        llm.close()
+
+
 def run_translate(spec: "TranslateSpec", emit: "Callable[[dict], None]", cancel: "threading.Event",
                   *, data_dir: "str | Path | None" = None,
                   env: "dict[str, str] | None" = None) -> None:
@@ -948,6 +996,9 @@ def run_translate(spec: "TranslateSpec", emit: "Callable[[dict], None]", cancel:
     the model, chunk by chunk (numbered lines keep the timestamps; a
     misaligned reply retries once, then fails without changing anything).
     The result is stored on the report row, so a reopened report has it.
+
+    ``spec.what == "description"`` takes the description path instead (one
+    model call — a description has no tracks); see ``_translate_description``.
     """
     from skim_this.models import Transcript, TranscriptLine
     from skim_this.tasks import translate as translate_task
@@ -966,6 +1017,11 @@ def run_translate(spec: "TranslateSpec", emit: "Callable[[dict], None]", cancel:
 
     target_code = (entry.lang or entry.output_language or "en").strip() or "en"
     target_name = resolve_language_name(target_code)
+
+    if spec.what == "description":
+        _translate_description(report, target_code, target_name, emit, cancel,
+                               history_store, entry, settings)
+        return
 
     # 1) Already translated: idempotent.
     if report.translation is not None and report.translation.lines:
@@ -1091,14 +1147,18 @@ class ChatSpec:
 
 @dataclass(frozen=True)
 class TranslateSpec:
-    """Área 29: the transcript translation job (the popup's button).
+    """Área 29: the translation job (the popup's button).
 
     *report_key* finds the stored report; the target language comes from the
     entry (the language the form picked), the original stays in the video's
-    language.  A stored translation answers immediately (idempotent);
-    otherwise a YouTube track for the target, else the model chunk by chunk.
+    language.  *what* selects the text: ``"transcript"`` (a stored translation
+    answers immediately — idempotent; otherwise a YouTube track for the
+    target, else the model chunk by chunk) or ``"description"`` (the model,
+    in one call — a description has no tracks).  The result is stored on the
+    report row, so a reopened report has it.
     """
     report_key: str = ""
+    what: str = "transcript"
 
 
 class Busy(Exception):

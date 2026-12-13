@@ -1438,14 +1438,35 @@ textarea:focus {
   margin-top: 6px;
 }
 
-.transcript-side-chapter .transcript-chapter-title {
-  flex: none;
+/* Two title cells (original | translated), aligned with the text columns. */
+.transcript-side-chapter-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 24px;
+}
+
+.transcript-side-chapter-title {
+  min-width: 0;
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--accent);
+  margin: 2px 0 4px 0;
+  padding: 0 0 0 8px;
 }
 
 .transcript-side-cell {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
+  min-width: 0;
+}
+
+/* The description popup's side-by-side: each column holds one paragraph
+   (the description is free text, not windows). */
+.transcript-side-cell > .transcript-desc {
+  flex: 1 1 100%;
+  margin: 0;
   min-width: 0;
 }
 

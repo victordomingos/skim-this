@@ -187,15 +187,17 @@ def translate_progress(index: int, total: int) -> dict:
     return {"type": "translate_progress", "index": index, "total": total}
 
 
-def translate_done(translation: dict | None, *, source: str) -> dict:
+def translate_done(translation: dict | None, *, source: str, what: str = "transcript") -> dict:
     """Área 29: the translation terminal event.
 
     *translation* is the transcript dict shape (``{"language", "word_count",
     "text", "lines"}``) or ``None`` (nothing stored — a same-language
     report asked anyway).  *source*: ``"youtube"`` (a translated track),
-    ``"model"`` (the LLM), ``"stored"`` (already in the history row).
+    ``"model"`` (the LLM), ``"stored"`` (already in the history row).  For
+    ``what="description"`` (the description popup) *translation* is the
+    ``{"language", "text"}`` shape; the popup filters the event on *what*.
     """
-    return {"type": "translate_done", "translation": translation, "source": source}
+    return {"type": "translate_done", "translation": translation, "source": source, "what": what}
 
 
 def chapters(chapters_list: list[object], content: object) -> dict:

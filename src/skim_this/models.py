@@ -119,6 +119,11 @@ class Report:
     # The transcript translation (Área 29): fetched on demand (a YouTube
     # track or the model), stored so a reopened report has it.
     translation: "Transcript | None" = None
+    # The description translation (Área 29): the model translates the video
+    # description into the report's language (one call — a description has no
+    # tracks), stored so a reopened report has it.  The popup shows the
+    # original / the translation / both side by side, like the transcript.
+    description_translation: str | None = None
 
     def to_dict(self) -> dict:
         """Stable dict shape for JSON output."""
@@ -154,6 +159,7 @@ class Report:
             }
         else:
             result["translation"] = None
+        result["description_translation"] = self.description_translation
         result["summary"] = self.summary
         result["keypoints"] = self.keypoints
         result["questions"] = self.questions
