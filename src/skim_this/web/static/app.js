@@ -642,10 +642,145 @@ function makeTimestamp(seconds, videoUrl) {
   return el;
 }
 
+// The popup's window structure (Área 29c): group lines into fixed 30-second
+// windows and concatenate all lines whose start falls in one.  Every bucket
+// timestamp sits on a 30-s boundary — the exception is a chapter bucket,
+// which shows the chapter's real start: the same value as its summary on the
+// main page.  A chapter starting in the first half of a window (under 15 s
+// in) takes the whole window as its text, labelled with its start (a
+// little pre-chapter prefix keeps it a full window long); in the second half
+// the window splits — a normal bucket up to the chapter, then the chapter
+// bucket, extended by one window when its span would be under 15 s so it is
+// never too short — and normal 30-s windows resume on the next boundary.
+// Pure: the original view, the translation view and the side-by-side grid
+// all render from the same window list.
+function transcriptWindows(lines, chapters) {
+  const WINDOW_SECONDS = 30;
+  const MIN_CHUNK_SECONDS = 15;
+  const windows = [];
+  let lastChapterShown = -1;  // chapters already rendered
+  const lineStart = (line) => Math.trunc(Number(line[0]) || 0);
+
+  for (let i = 0; i < lines.length; i++) {
+    const firstStart = lineStart(lines[i]);
+    const windowStart = firstStart - (firstStart % WINDOW_SECONDS);  // snap to 30-s boundary
+
+    // Check for a new chapter starting in this window.
+    const chapter = chapters
+      ? (() => {
+          for (let c = lastChapterShown + 1; c < chapters.length; c++) {
+            const ch = chapters[c];
+            // A chapter belongs to this window if its start falls inside it.
+            if (Number(ch.start) >= windowStart && Number(ch.start) < windowStart + WINDOW_SECONDS) {
+              return ch;
+            }
+          }
+          return null;
+        })()
+      : null;
+
+    if (chapter) {
+      const chapterStart = Math.trunc(Number(chapter.start) || 0);
+      const tailLen = chapterStart - windowStart;  // 0..WINDOW_SECONDS-1
+
+      // Lines of the window that start before the chapter (the tail).
+      let tailCount = 0;
+      for (let j = i; j < lines.length; j++) {
+        const s = lineStart(lines[j]);
+        if (s >= chapterStart || s >= windowStart + WINDOW_SECONDS) break;
+        tailCount++;
+      }
+      // Split the window at the chapter start only when the pre-chapter
+      // tail is long enough to stand as its own bucket; a short tail
+      // stays inside the chapter bucket (the text then opens with up to
+      // 15 s of the previous chapter — the timestamp still shows the
+      // chapter's real start and the passage keeps a full window's text).
+      const split = tailLen >= MIN_CHUNK_SECONDS && tailCount > 0;
+
+      // Where the chapter bucket's text ends: the next 30-s boundary
+      // after the chapter start, extended by one window when that span
+      // would be under 15 s, so the first chapter passage is never too
+      // short — unless another chapter starts in the extended range.
+      let end = windowStart + WINDOW_SECONDS;
+      if (split && end - chapterStart < MIN_CHUNK_SECONDS) {
+        let nextChapter = false;
+        for (let c = lastChapterShown + 1; c < chapters.length; c++) {
+          const s = Math.trunc(Number(chapters[c].start) || 0);
+          if (s >= windowStart + WINDOW_SECONDS && s < windowStart + 2 * WINDOW_SECONDS) {
+            nextChapter = true;
+          }
+        }
+        if (!nextChapter) end = windowStart + 2 * WINDOW_SECONDS;
+      }
+
+      // Tail bucket: the window lines between windowStart and the chapter.
+      if (split) {
+        windows.push({ kind: "bucket", tail: true, start: windowStart, end: chapterStart });
+      }
+      // Chapter bucket: from the chapter start (when split) or the window
+      // start (when the short tail stays inside) to `end`.
+      windows.push({ kind: "chapter", start: split ? chapterStart : windowStart, end, title: chapter.title });
+      lastChapterShown = chapters.indexOf(chapter);
+      // Skip every line the chapter bucket consumed (the lines are time-sorted).
+      while (i < lines.length && lineStart(lines[i]) < end) i++;
+      i--;  // the loop's increment lands on the next window
+      continue;
+    }
+
+    // A plain 30-s window (no chapter crossing).
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const s = lineStart(lines[j]);
+      if (s - windowStart >= WINDOW_SECONDS) break;
+    }
+    windows.push({ kind: "bucket", start: windowStart, end: windowStart + WINDOW_SECONDS });
+    i = j - 1;  // next iteration starts at the next window
+  }
+  return windows;
+}
+
+// The text of one window: the lines whose start falls in [win.start, win.end),
+// concatenated; spaces before common punctuation marks (", . ? ! ; :") are
+// stripped, and a chapter window cuts its leading partial sentence so the
+// chapter starts with a whole one.
+function windowText(lines, win) {
+  let text = "";
+  for (const line of lines) {
+    const s = Math.trunc(Number(line[0]) || 0);
+    if (s < win.start) continue;
+    if (s >= win.end) break;
+    const segment = line[1] || "";
+    if (text && segment) text += " " + segment;
+    else text = segment;
+  }
+  text = text.replace(/[\s\u00a0]+([,.?!;:])/g, "$1").trim();
+  if (win.kind === "chapter") text = startAtSentence(text);
+  return text;
+}
+
 // Open a modal popup showing the full transcript.
 // Accepts structured data: lines [[start, text]] + chapters [{start, end, title}].
 // Renders each line with its actual YouTube timestamp, grouped by chapter headings.
-function showTranscriptPopup(lines, chapters, language, videoUrl) {
+// opts (Área 29c): {reportKey, targetLang, translation} — the stored report's
+// key (the translate button's job), the report's language (the translation
+// target) and an already-stored translation.  With a translation the header
+// gains the Original | Translation | Side by side control; without one it
+// offers "Get translation" (the server decides — a YouTube track first, the
+// model after — and the progress arrives on the popup's own event stream).
+function showTranscriptPopup(lines, chapters, language, videoUrl, opts) {
+  opts = opts || {};
+  const reportKey = opts.reportKey || null;
+  const targetLang = opts.targetLang || null;
+  let translation = opts.translation && opts.translation.lines && opts.translation.lines.length
+    ? opts.translation
+    : null;
+  let mode = "original";        // "original" | "translated" | "side"
+  let translating = false;      // the job runs
+  let progress = null;          // {index, total} of the running job
+  let statusText = "";          // the controls' status line (errors, notices)
+  let sameLang = false;         // the server said the languages match: no button
+  let translateSource = null;   // the popup's EventSource (null: none)
+
   const overlay = document.createElement("div");
   overlay.className = "transcript-overlay";
   overlay.setAttribute("role", "dialog");
@@ -658,194 +793,224 @@ function showTranscriptPopup(lines, chapters, language, videoUrl) {
   heading.textContent = "Full Transcript" + (language ? " (" + languageLabel(language) + ")" : "");
   modal.appendChild(heading);
 
+  const controls = document.createElement("div");
+  controls.className = "transcript-controls";
+  modal.appendChild(controls);
+
   const container = document.createElement("div");
   container.className = "transcript-body";
 
-  if (lines && lines.length) {
-    // "lines" from JSON are arrays [start, text].
-    // Group lines into fixed 30-second windows and concatenate all lines
-    // whose start falls in one.  Every bucket timestamp sits on a 30-s
-    // boundary — the exception is a chapter bucket, which shows the
-    // chapter's real start: the same value as its summary on the main
-    // page.  A chapter starting in the first half of a window (under 15 s
-    // in) takes the whole window as its text, labelled with its start (a
-    // little pre-chapter prefix keeps it a full window long); in the
-    // second half the window splits — a normal bucket up to the chapter,
-    // then the chapter bucket, extended by one window when its span would
-    // be under 15 s so it is never too short — and normal 30-s windows
-    // resume on the next boundary.
-    const WINDOW_SECONDS = 30;
-    const MIN_CHUNK_SECONDS = 15;
-    let lastChapterShown = -1;  // chapters already rendered
-    const lineStart = (line) => Math.trunc(Number(line[0]) || 0);
+  // Same language ignoring the region ("pt-BR" == "pt") — the server's rule
+  // (jobs._same_base_lang); when the two match there is nothing to translate.
+  const sameBaseLang = (a, b) => {
+    if (!a || !b) return false;
+    const base = (s) => String(s).trim().toLowerCase().replace(/_/g, "-").split("-")[0];
+    return base(a) === base(b);
+  };
+  const canTranslate = () =>
+    !translation && !sameLang && !!reportKey && !sameBaseLang(language, targetLang);
 
-    for (let i = 0; i < lines.length; i++) {
-      const firstLine = lines[i];
-      const firstStart = lineStart(firstLine);
-      const windowStart = firstStart - (firstStart % WINDOW_SECONDS);  // snap to 30-s boundary
-
-      // Check for a new chapter starting in this window.
-      const chapter = chapters
-        ? (() => {
-            for (let c = lastChapterShown + 1; c < chapters.length; c++) {
-              const ch = chapters[c];
-              // A chapter belongs to this window if its start falls inside it.
-              if (Number(ch.start) >= windowStart && Number(ch.start) < windowStart + WINDOW_SECONDS) {
-                return ch;
-              }
-            }
-            return null;
-          })()
-        : null;
-
-      if (chapter) {
-        const chapterStart = Math.trunc(Number(chapter.start) || 0);
-        const tailLen = chapterStart - windowStart;  // 0..WINDOW_SECONDS-1
-
-        // Lines of the window that start before the chapter (the tail).
-        let tailCount = 0;
-        for (let j = i; j < lines.length; j++) {
-          const s = lineStart(lines[j]);
-          if (s >= chapterStart || s >= windowStart + WINDOW_SECONDS) break;
-          tailCount++;
-        }
-        // Split the window at the chapter start only when the pre-chapter
-        // tail is long enough to stand as its own bucket; a short tail
-        // stays inside the chapter bucket (the text then opens with up to
-        // 15 s of the previous chapter — the timestamp still shows the
-        // chapter's real start and the passage keeps a full window's text).
-        const split = tailLen >= MIN_CHUNK_SECONDS && tailCount > 0;
-
-        // Where the chapter bucket's text ends: the next 30-s boundary
-        // after the chapter start, extended by one window when that span
-        // would be under 15 s, so the first chapter passage is never too
-        // short — unless another chapter starts in the extended range.
-        let end = windowStart + WINDOW_SECONDS;
-        if (split && end - chapterStart < MIN_CHUNK_SECONDS) {
-          let nextChapter = false;
-          for (let c = lastChapterShown + 1; c < chapters.length; c++) {
-            const s = Math.trunc(Number(chapters[c].start) || 0);
-            if (s >= windowStart + WINDOW_SECONDS && s < windowStart + 2 * WINDOW_SECONDS) {
-              nextChapter = true;
-            }
-          }
-          if (!nextChapter) end = windowStart + 2 * WINDOW_SECONDS;
-        }
-
-        // Tail bucket: the window lines between windowStart and the chapter.
-        if (split) {
-          let text = "";
-          for (let j = i; j < i + tailCount; j++) {
-            const segment = lines[j][1] || "";
-            if (text && segment) text += " " + segment;
-            else text = segment;
-          }
-          // Strip spaces (regular, non-breaking, and other Unicode
-          // whitespace) before common punctuation marks (", . ? ! ; :").
-          text = text.replace(/[\s\u00a0]+([,.?!;:])/g, "$1").trim();
-          if (text) {
-            const tailDiv = document.createElement("div");
-            tailDiv.className = "transcript-bucket";
-            const tsLabel = makeTimestamp(windowStart, videoUrl);
-            tailDiv.appendChild(tsLabel);
-            const textLine = document.createElement("p");
-            textLine.className = "transcript-line";
-            textLine.textContent = text;
-            tailDiv.appendChild(textLine);
-            container.appendChild(tailDiv);
-          }
-        }
-
-        // Chapter text: from the chapter start (when split) or the window
-        // start (when the short tail stays inside) to `end`.
-        let text = "";
-        let k = split ? i + tailCount : i;
-        for (; k < lines.length; k++) {
-          const s = lineStart(lines[k]);
-          if (s >= end) break;
-          const segment = lines[k][1] || "";
-          if (text && segment) text += " " + segment;
-          else text = segment;
-        }
-
-        // Strip spaces (regular, non-breaking, and other Unicode whitespace)
-        // before common punctuation marks (", . ? ! ; :").
-        text = text.replace(/[\s\u00a0]+([,.?!;:])/g, "$1").trim();
-        // A window start (or the split) can fall mid-sentence: cut the
-        // leading partial sentence so the chapter starts with a whole one.
-        text = startAtSentence(text);
-
-        // Chapter bucket: the chapter title (bold, accent) on its own full
-        // width row, then a row with the timestamp on the left and the
-        // text in the remaining column.  The timestamp is the chapter's
-        // real start — not the 30-s window boundary — so it matches the
-        // chapter summary on the main page.
-        const bucketDiv = document.createElement("div");
-        bucketDiv.className = "transcript-bucket transcript-chapter-bucket";
-
-        const titleDiv = document.createElement("div");
-        titleDiv.className = "transcript-chapter-title";
-        titleDiv.textContent = chapter.title;
-        bucketDiv.appendChild(titleDiv);
-
-        const tsLabel = makeTimestamp(chapterStart, videoUrl);
-        bucketDiv.appendChild(tsLabel);
-
-        const contentDiv = document.createElement("div");
-        contentDiv.className = "transcript-content";
-        bucketDiv.appendChild(contentDiv);
-
-        const textLine = document.createElement("p");
-        textLine.className = "transcript-line";
-        textLine.textContent = text;
-        contentDiv.appendChild(textLine);
-
-        container.appendChild(bucketDiv);
-        lastChapterShown = chapters.indexOf(chapter);
-        i = k - 1;  // next iteration starts at the next window
-        continue;  // skip normal window logic (chapter handled above)
+  function renderControls() {
+    controls.replaceChildren();
+    modal.classList.toggle("transcript-modal-side", mode === "side");
+    if (translation) {
+      // The segmented control: Original | Translation | Side by side.
+      const seg = document.createElement("div");
+      seg.className = "transcript-seg";
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-label", "Transcript view");
+      const choices = [["original", "Original"], ["translated", "Translation"], ["side", "Side by side"]];
+      for (const [value, label] of choices) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "transcript-seg-btn" + (mode === value ? " active" : "");
+        b.textContent = label;
+        b.setAttribute("aria-pressed", mode === value ? "true" : "false");
+        b.disabled = translating;
+        b.addEventListener("click", () => {
+          if (mode === value) return;
+          mode = value;
+          renderControls();
+          renderBody();
+        });
+        seg.appendChild(b);
       }
-
-      // Gather all lines in this 30-s window (no chapter crossing).
-      let text = firstLine[1] || "";
-      let j = i + 1;
-      for (; j < lines.length; j++) {
-        const line = lines[j];
-        const s = lineStart(line);
-        if (s - windowStart >= WINDOW_SECONDS) break;
-        const segment = line[1] || "";
-        if (text && segment) text += " " + segment;
-        else text = segment;
-      }
-
-      // Strip spaces (regular, non-breaking, and other Unicode whitespace)
-      // before common punctuation marks (", . ? ! ; :").
-      text = text.replace(/[\s\u00a0]+([,.?!;:])/g, "$1").trim();
-
-      // Timestamp (first of window) + concatenated text for the whole group.
-      const bucketDiv = document.createElement("div");
-      bucketDiv.className = "transcript-bucket";
-
-      const tsLabel = makeTimestamp(windowStart, videoUrl);
-      bucketDiv.appendChild(tsLabel);
-
-      const textLine = document.createElement("p");
-      textLine.className = "transcript-line";
-      textLine.textContent = text;
-      bucketDiv.appendChild(textLine);
-
-      container.appendChild(bucketDiv);
-      i = j - 1;  // next iteration starts at the next window
+      controls.appendChild(seg);
+    } else if (canTranslate()) {
+      // No translation yet: the only view is the original, plus the button.
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "transcript-translate-btn";
+      btn.textContent = translating
+        ? "Translating…" + (progress ? " (" + progress.index + "/" + progress.total + ")" : "")
+        : "Get translation";
+      btn.disabled = translating;
+      btn.addEventListener("click", startTranslation);
+      controls.appendChild(btn);
     }
-  } else {
-    const emptyMsg = document.createElement("p");
-    emptyMsg.className = "transcript-empty";
-    emptyMsg.textContent = language
-      ? "No transcript available for this video (" + language + ")."
-      : "No transcript available for this video.";
-    container.appendChild(emptyMsg);
+    if (statusText) {
+      const st = document.createElement("span");
+      st.className = "transcript-status";
+      st.textContent = statusText;
+      controls.appendChild(st);
+    }
   }
 
+  function startTranslation() {
+    if (translating || !reportKey) return;
+    translating = true;
+    progress = null;
+    statusText = "";
+    renderControls();
+    fetch("/api/translate", {
+      method: "POST",
+      headers: { "X-Skim-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({ report_key: reportKey }),
+    })
+      .then((r) => r.json().then((d) => ({ status: r.status, d })))
+      .then(({ status, d }) => {
+        if (status === 202 && d && d.job) {
+          attachTranslateStream(d.job);
+          return;
+        }
+        translating = false;
+        statusText = status === 409
+          ? "A run is already in progress — wait for it and try again."
+          : (d && d.error) || "Could not start the translation.";
+        renderControls();
+      })
+      .catch(() => {
+        translating = false;
+        statusText = "Could not reach the server.";
+        renderControls();
+      });
+  }
+
+  function attachTranslateStream(jobId) {
+    const src = new EventSource("/api/events/" + jobId);
+    translateSource = src;
+    src.addEventListener("translate_progress", (event) => {
+      if (translateSource !== src || typeof event.data !== "string") return;
+      const e = JSON.parse(event.data);
+      progress = { index: e.index, total: e.total };
+      renderControls();
+    });
+    src.addEventListener("translate_done", (event) => {
+      if (translateSource !== src || typeof event.data !== "string") return;
+      const e = JSON.parse(event.data);
+      src.close();
+      translateSource = null;
+      translating = false;
+      progress = null;
+      // The state keeps the translation: a reopened popup has it.
+      state = SkimView.reduce(state, e);
+      if (e.translation) {
+        translation = e.translation;
+        mode = "original";  // the default after translating (the user switches by hand)
+        statusText = "";
+      } else {
+        sameLang = e.source === "same";
+        statusText = sameLang
+          ? "The transcript is already in the chosen language."
+          : "No translation available.";
+      }
+      renderControls();
+      renderBody();
+    });
+    src.addEventListener("error", (event) => {
+      // The job's own error event (a string data); the EventSource's own
+      // connection error (no data) changes nothing — the browser reconnects.
+      if (translateSource !== src || typeof event.data !== "string") return;
+      const e = JSON.parse(event.data);
+      src.close();
+      translateSource = null;
+      translating = false;
+      progress = null;
+      statusText = (e && e.message) || "Translation failed.";
+      renderControls();
+    });
+  }
+
+  function sideCell(srcLines, win, url) {
+    const cell = document.createElement("div");
+    cell.className = "transcript-side-cell";
+    cell.appendChild(makeTimestamp(win.start, url));
+    const textLine = document.createElement("p");
+    textLine.className = "transcript-line";
+    textLine.textContent = windowText(srcLines, win);
+    cell.appendChild(textLine);
+    return cell;
+  }
+
+  function renderBody() {
+    container.replaceChildren();
+    container.className = "transcript-body" + (mode === "side" ? " transcript-side" : "");
+    if (!lines || !lines.length) {
+      const emptyMsg = document.createElement("p");
+      emptyMsg.className = "transcript-empty";
+      emptyMsg.textContent = language
+        ? "No transcript available for this video (" + language + ")."
+        : "No transcript available for this video.";
+      container.appendChild(emptyMsg);
+      return;
+    }
+    // The windows come from the lines being shown; the side-by-side grid
+    // uses the original's windows so both columns stay aligned row by row.
+    const srcLines = mode === "translated" ? translation.lines : lines;
+    const side = mode === "side";
+    const windows = transcriptWindows(srcLines, chapters);
+    for (const win of windows) {
+      const text = windowText(srcLines, win);
+      if (win.tail && !text) continue;  // an empty pre-chapter tail adds nothing
+      if (side) {
+        if (win.kind === "chapter") {
+          // The chapter heading spans both columns, with its real start.
+          const head = document.createElement("div");
+          head.className = "transcript-side-chapter";
+          const titleDiv = document.createElement("div");
+          titleDiv.className = "transcript-chapter-title";
+          titleDiv.textContent = win.title;
+          head.appendChild(titleDiv);
+          head.appendChild(makeTimestamp(win.start, videoUrl));
+          container.appendChild(head);
+        }
+        const row = document.createElement("div");
+        row.className = "transcript-side-row";
+        row.appendChild(sideCell(lines, win, videoUrl));             // original
+        row.appendChild(sideCell(translation.lines, win, videoUrl));  // translation
+        container.appendChild(row);
+      } else {
+        const bucketDiv = document.createElement("div");
+        bucketDiv.className = "transcript-bucket" + (win.kind === "chapter" ? " transcript-chapter-bucket" : "");
+        if (win.kind === "chapter") {
+          // Chapter bucket: the title on its own full width row, then the
+          // timestamp (the chapter's real start) and the text.
+          const titleDiv = document.createElement("div");
+          titleDiv.className = "transcript-chapter-title";
+          titleDiv.textContent = win.title;
+          bucketDiv.appendChild(titleDiv);
+          bucketDiv.appendChild(makeTimestamp(win.start, videoUrl));
+          const contentDiv = document.createElement("div");
+          contentDiv.className = "transcript-content";
+          const textLine = document.createElement("p");
+          textLine.className = "transcript-line";
+          textLine.textContent = text;
+          contentDiv.appendChild(textLine);
+          bucketDiv.appendChild(contentDiv);
+        } else {
+          bucketDiv.appendChild(makeTimestamp(win.start, videoUrl));
+          const textLine = document.createElement("p");
+          textLine.className = "transcript-line";
+          textLine.textContent = text;
+          bucketDiv.appendChild(textLine);
+        }
+        container.appendChild(bucketDiv);
+      }
+    }
+  }
+
+  renderControls();
+  renderBody();
   modal.appendChild(container);
 
   const closeBtn = document.createElement("button");
@@ -858,7 +1023,6 @@ function showTranscriptPopup(lines, chapters, language, videoUrl) {
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
 }
-
 // Open a modal popup showing the full original video description.
 function showDescriptionPopup(text, videoUrl) {
   if (!text || !text.trim()) return;
@@ -1349,7 +1513,11 @@ function renderResultBlocks(state, blocks) {
           const lines = block.transcript_lines;
           const chs = chapterSources(block);
           if (lines && lines.length) {
-            showTranscriptPopup(lines, chs, block.transcript_language, block.video_url);
+            showTranscriptPopup(lines, chs, block.transcript_language, block.video_url, {
+              reportKey: state.reportKey,
+              targetLang: state.reportLang,
+              translation: state.translation,
+            });
           } else if (block.transcript_text) {
             showTranscriptPopup([], null, block.transcript_language, block.video_url);
           }
@@ -1745,7 +1913,11 @@ function renderReportTabs({ sections }) {
             const lines = block.transcript_lines;
             const chs = chapterSources(block);
             if (lines && lines.length) {
-              showTranscriptPopup(lines, chs, block.transcript_language, block.video_url);
+              showTranscriptPopup(lines, chs, block.transcript_language, block.video_url, {
+              reportKey: state.reportKey,
+              targetLang: state.reportLang,
+              translation: state.translation,
+            });
             } else if (block.transcript_text) {
               showTranscriptPopup([], null, block.transcript_language, block.video_url);
             }

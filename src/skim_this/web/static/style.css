@@ -1342,6 +1342,113 @@ textarea:focus {
   text-decoration: underline;
 }
 
+/* Área 29c: the popup's translation controls (segmented control + button)
+   and the side-by-side grid. */
+.transcript-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: -6px 0 14px;
+}
+
+.transcript-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.transcript-seg-btn {
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  padding: 5px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.transcript-seg-btn + .transcript-seg-btn {
+  border-left: 1px solid var(--border);
+}
+
+.transcript-seg-btn:hover:not(.active):not(:disabled) {
+  background: var(--accent-softer);
+}
+
+.transcript-seg-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.transcript-seg-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.transcript-translate-btn {
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  padding: 5px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.transcript-translate-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.transcript-translate-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.transcript-status {
+  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* Side by side: the modal widens; the body becomes a column of rows, each
+   row two aligned cells; chapter headings span both columns. */
+.transcript-modal-side {
+  max-width: 1400px;
+}
+
+.transcript-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.transcript-side-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 24px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.15);
+}
+
+.transcript-side-chapter {
+  margin-top: 6px;
+}
+
+.transcript-side-chapter .transcript-chapter-title {
+  flex: none;
+}
+
+.transcript-side-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  min-width: 0;
+}
+
 .transcript-link {
   color: var(--accent);
   text-decoration: underline;

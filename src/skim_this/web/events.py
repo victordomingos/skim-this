@@ -182,6 +182,22 @@ def notice(text: str) -> dict:
     return {"type": "notice", "text": text}
 
 
+def translate_progress(index: int, total: int) -> dict:
+    """Área 29: one translation chunk landed — the popup counts 1..total."""
+    return {"type": "translate_progress", "index": index, "total": total}
+
+
+def translate_done(translation: dict | None, *, source: str) -> dict:
+    """Área 29: the translation terminal event.
+
+    *translation* is the transcript dict shape (``{"language", "word_count",
+    "text", "lines"}``) or ``None`` (nothing stored — a same-language
+    report asked anyway).  *source*: ``"youtube"`` (a translated track),
+    ``"model"`` (the LLM), ``"stored"`` (already in the history row).
+    """
+    return {"type": "translate_done", "translation": translation, "source": source}
+
+
 def chapters(chapters_list: list[object], content: object) -> dict:
     return {
         "type": "chapters",
@@ -256,7 +272,8 @@ def cancelled() -> dict:
     return {"type": "cancelled"}
 
 
-TERMINAL: tuple[str, ...] = ("done", "error", "cancelled", "chat_done")
+TERMINAL: tuple[str, ...] = ("done", "error", "cancelled", "chat_done",
+                             "translate_done")
 
 
 def error_message(exc: BaseException) -> str:

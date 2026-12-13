@@ -186,6 +186,10 @@ class WebCore:
         if route == "/api/chat":
             return self._chat(body, lower) if method == "POST" \
                 else self._error(405, "method not allowed", api=api)
+        # 51: transcript translation (Área 29 — the popup's button)
+        if route == "/api/translate":
+            return self._translate(body, lower) if method == "POST" \
+                else self._error(405, "method not allowed", api=api)
         # 60: chat sub-routes (task 11)
         if route == "/api/chat/reset":
             return self._chat_reset(body, lower) if method == "POST" \
@@ -837,6 +841,36 @@ class WebCore:
 
         return self._json(202, {"job": job.id})
 
+    def _translate(self, body: bytes, lower: dict) -> Response:
+        """POST /api/translate: the transcript translation job (Área 29).
+
+        Body: ``{"report_key": "..."}``.  Starts the job — 202 with the job
+        id (the popup follows its own EventSource) — 404 when no report
+        exists under the key, 409 while another job runs.
+        """
+        try:
+            data = json.loads(body)
+        except ValueError:
+            return self._json(400, {"error": "bad request"})
+        if not isinstance(data, dict):
+            return self._json(400, {"error": "bad request"})
+
+        report_key = str(data.get("report_key") or "")
+        if not report_key:
+            return self._json(400, {"error": "missing report_key"})
+
+        from skim_this.service import open_history
+        store = open_history(self.data_dir)
+        if store.entry(report_key) is None:
+            return self._json(404, {"error": "report not found"})
+
+        from .jobs import Busy, TranslateSpec
+        try:
+            job = self._jobs.start(TranslateSpec(report_key=report_key))
+        except Busy as exc:
+            return self._json(409, {"error": "busy", "job": exc.job_id})
+        return self._json(202, {"job": job.id})
+
     def _chat_reset(self, body: bytes, lower: dict) -> Response:
         """POST /api/chat/reset: clear the conversation history for *report_key*.
 
@@ -1199,7 +1233,8 @@ class WebCore:
         return self._json(200, {
             "events": [events.history(entry),
                         events.done(report, model=entry.model, from_history=True,
-                                    lang=getattr(entry, "lang", None))],
+                                    lang=getattr(entry, "lang", None),
+                                    report_key=key)],
             "report": report.to_dict(),
         })
 

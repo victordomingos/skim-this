@@ -116,6 +116,9 @@ class Report:
     # Rolling digest of the conversation the chat drops (Área 33, Fase D):
     # {"text": str, "covered": int} — internal, never rendered.
     chat_digest: dict[str, object] | None = None
+    # The transcript translation (Área 29): fetched on demand (a YouTube
+    # track or the model), stored so a reopened report has it.
+    translation: "Transcript | None" = None
 
     def to_dict(self) -> dict:
         """Stable dict shape for JSON output."""
@@ -142,6 +145,15 @@ class Report:
             }
         else:
             result["transcript"] = None
+        if self.translation is not None:
+            result["translation"] = {
+                "language": self.translation.language,
+                "word_count": self.translation.word_count,
+                "text": self.translation.text,
+                "lines": [[line.start, line.text] for line in self.translation.lines],
+            }
+        else:
+            result["translation"] = None
         result["summary"] = self.summary
         result["keypoints"] = self.keypoints
         result["questions"] = self.questions

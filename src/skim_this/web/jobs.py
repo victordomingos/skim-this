@@ -910,6 +910,129 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
         llm.close()
 
 
+def _translation_data(translation: Any) -> dict:
+    """The transcript dict shape (the done event's) for the popup."""
+    return {
+        "language": translation.language,
+        "word_count": translation.word_count,
+        "text": translation.text,
+        "lines": [[line.start, line.text] for line in translation.lines],
+    }
+
+
+def _save_translation(store: Any, entry: Any, report: Any) -> None:
+    """Persist the report with its translation (the same put the chat uses)."""
+    store.put(entry.key, report, provider=entry.provider, model=entry.model,
+              sections=entry.sections, url=entry.url, lang=entry.lang,
+              size=entry.size, questions=entry.questions, refresh=entry.refresh,
+              think=entry.think, output_language=entry.output_language)
+
+
+def _same_base_lang(a: "str | None", b: "str | None") -> bool:
+    """Same language, ignoring the region: ``"pt-BR"`` == ``"pt"``."""
+    if not a or not b:
+        return False
+    ba = a.strip().lower().replace("_", "-").split("-")[0]
+    bb = b.strip().lower().replace("_", "-").split("-")[0]
+    return ba == bb
+
+
+def run_translate(spec: "TranslateSpec", emit: "Callable[[dict], None]", cancel: "threading.Event",
+                  *, data_dir: "str | Path | None" = None,
+                  env: "dict[str, str] | None" = None) -> None:
+    """Translate the report's transcript (Área 29, the popup's button).
+
+    The target is the report's language (``entry.lang`` / ``output_language``);
+    the original stays in the video's language.  Order: a translation already
+    stored (idempotent re-opens) → a YouTube track for the target language →
+    the model, chunk by chunk (numbered lines keep the timestamps; a
+    misaligned reply retries once, then fails without changing anything).
+    The result is stored on the report row, so a reopened report has it.
+    """
+    from skim_this.models import Transcript, TranscriptLine
+    from skim_this.tasks import translate as translate_task
+    from skim_this.tasks.languages import resolve_language_name
+    from skim_this.youtube import fetch_translated
+
+    saved = load(settings_path(data_dir))
+    settings = effective(saved, env=env)
+    history_store = open_history(data_dir)
+
+    stored = _stored(history_store, spec.report_key)
+    if stored is None:
+        emit(events.error("Report not found."))
+        return
+    entry, report = stored
+
+    target_code = (entry.lang or entry.output_language or "en").strip() or "en"
+    target_name = resolve_language_name(target_code)
+
+    # 1) Already translated: idempotent.
+    if report.translation is not None and report.translation.lines:
+        emit(events.translate_done(_translation_data(report.translation), source="stored"))
+        return
+
+    if report.transcript is None or not report.transcript.lines:
+        emit(events.error("This report has no transcript to translate."))
+        return
+
+    # Same language? Nothing to do (the popup hides the button; this guards).
+    if _same_base_lang(report.transcript.language, target_code):
+        emit(events.translate_done(None, source="same"))
+        return
+
+    # 2) A YouTube track for the target language.
+    try:
+        track = fetch_translated(report.content, target_code)
+    except Exception:
+        track = None  # a miss is a miss: the model translates
+    if track is not None and track.lines:
+        report.translation = track
+        _save_translation(history_store, entry, report)
+        emit(events.translate_done(_translation_data(track), source="youtube"))
+        return
+
+    # 3) The model, chunk by chunk.
+    llm = start_llm(settings, think=False, make=make_llm, cancel=cancel)
+    try:
+        chunks = translate_task.chunk_lines(
+            [(t.start, t.text) for t in report.transcript.lines])
+        translated: list[TranscriptLine] = []
+        system = ("You translate transcripts. Output only the translated "
+                  "lines — no preamble, no explanations.")
+        for i, chunk in enumerate(chunks, start=1):
+            if cancel.is_set():
+                raise Cancelled()
+            emit(events.translate_progress(i, len(chunks)))
+            prompt = translate_task.build_prompt(
+                target_name, [text for _, text in chunk])
+            got = None
+            # One retry: a misaligned reply must not corrupt the timestamps.
+            for _attempt in (1, 2):
+                reply = llm.complete(system, prompt)
+                got = translate_task.parse(reply, len(chunk))
+                if got is not None:
+                    break
+            if got is None:
+                emit(events.error(
+                    "The translation reply did not align with the transcript — "
+                    "nothing was changed. Run it again."))
+                return
+            translated.extend(TranscriptLine(start, text)
+                              for (start, _), text in zip(chunk, got))
+        translation = Transcript(language=target_code, lines=translated)
+        report.translation = translation
+        _save_translation(history_store, entry, report)
+        emit(events.translate_done(_translation_data(translation), source="model"))
+    except Cancelled:
+        # Stop: propagate — the job ends with its ``cancelled`` terminal.
+        raise
+    except Exception as exc:
+        emit(events.error(events.error_message(exc)))
+    finally:
+        llm.close()
+
+
 def make_llm(*args: Any, **kwargs: Any) -> Any:
     """Looked up in skim_this.web.jobs at runtime so tests can replace it."""
     from skim_this.llm import make_llm as _default_make
@@ -964,6 +1087,18 @@ class ChatSpec:
         if not self.video_id and not self.report_key:
             object.__setattr__(self, "video_id", "")
             object.__setattr__(self, "report_key", "")
+
+
+@dataclass(frozen=True)
+class TranslateSpec:
+    """Área 29: the transcript translation job (the popup's button).
+
+    *report_key* finds the stored report; the target language comes from the
+    entry (the language the form picked), the original stays in the video's
+    language.  A stored translation answers immediately (idempotent);
+    otherwise a YouTube track for the target, else the model chunk by chunk.
+    """
+    report_key: str = ""
 
 
 class Busy(Exception):
@@ -1081,6 +1216,9 @@ class JobManager:
                           "report_key=%s video_id=%s",
                           job.id[:8], question, spec.lang, spec.chapter_index,
                           spec.report_key or None, spec.video_id or None)
+            elif isinstance(spec, TranslateSpec):
+                _log.info("job started %s translate report_key=%s",
+                          job.id[:8], spec.report_key or None)
             else:
                 _log.info("job started %s source=%s url=%s sections=%s lang=%s size=%s "
                           "think=%s refresh_report=%s refresh_source=%s report_key=%s",
@@ -1111,6 +1249,10 @@ class JobManager:
                 if isinstance(spec, ChatSpec):
                     from skim_this.web.jobs import run_chat as chat_runner
                     chat_runner(spec, emit, cancel, data_dir=self._data_dir, env=self._env)
+                elif isinstance(spec, TranslateSpec):
+                    from skim_this.web.jobs import run_translate as translate_runner
+                    translate_runner(spec, emit, cancel, data_dir=self._data_dir,
+                                     env=self._env)
                 else:
                     default_runner(spec, emit, cancel, data_dir=self._data_dir,
                                    cache_dir=self._cache_dir, env=self._env)

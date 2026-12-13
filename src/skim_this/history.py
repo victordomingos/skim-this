@@ -159,6 +159,7 @@ def report_to_data(report: Report) -> dict:
         "chapters": None if report.chapters is None else _chapters_to_data(report.chapters),
         "conversation_history": report.conversation_history,
         "chat_digest": report.chat_digest,
+        "translation": None if report.translation is None else _transcript_to_data(report.translation),
     }
 
 
@@ -186,6 +187,8 @@ def report_from_data(data: dict) -> Report:
         chapters=chapters,
         conversation_history=data.get("conversation_history"),
         chat_digest=data.get("chat_digest"),
+        translation=None if data.get("translation") is None
+        else _transcript_from_data(data["translation"]),
     )
 
 

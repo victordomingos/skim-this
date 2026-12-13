@@ -749,19 +749,71 @@ def _fetch_transcript_ytdlp(content: Content, lang: str | None = None) -> Transc
         raise NoTranscriptError("No usable caption track found")
 
     # Download and parse the json3 content
+    raw = _download_json3(chosen_url)
+    return Transcript(
+        language=chosen_lang or "en",
+        lines=_parse_json3(raw),
+    )
+
+
+def _download_json3(url: str) -> str:
+    """Download one caption track's json3 content; ``TranscriptBlockedError``
+    on a 429/403 (YouTube blocked the download)."""
     with yt_dlp.YoutubeDL(_ytdlp_opts()) as ydl:
         try:
-            response = ydl.urlopen(chosen_url)
+            response = ydl.urlopen(url)
             raw = response.read()
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8")
         except HTTPError as exc:
-            # 429 or 403 → YouTube blocked the download
             raise TranscriptBlockedError(
                 f"YouTube blocked the transcript download (HTTP {exc.status}).",
             ) from exc
+    return raw
 
+
+def fetch_translated(content: Content, lang: str) -> Transcript | None:
+    """The caption track for *lang* when it is not the original — Área 29.
+
+    YouTube's automatic captions carry translated tracks besides the
+    originals (``-orig`` marks the original; :func:`fetch_transcript` takes
+    those).  This looks for a track matching *lang*: manual subtitles
+    first, then the translated automatic captions.  ``None`` when nothing
+    matches — the caller falls back to an LLM translation (the popup's
+    "Get translation" button).
+    """
+    caption_tracks = content.caption_tracks
+    if not caption_tracks:
+        return None
+    subs = caption_tracks.get("subtitles") or {}
+    auto_captions = caption_tracks.get("automatic_captions") or {}
+
+    chosen_url: str | None = None
+    chosen_lang: str | None = None
+
+    # 1) Manual subtitles matching *lang* (json3 entries only).
+    if subs:
+        matched = _match_language(lang, list(subs))
+        if matched is not None:
+            chosen_url = _first_json3(subs[matched])
+            chosen_lang = matched
+
+    # 2) Translated automatic captions (never the -orig ones).
+    if chosen_url is None and auto_captions:
+        translated = [k for k in auto_captions if not k.endswith("-orig")]
+        matched = _match_language(lang, translated)
+        if matched is not None:
+            chosen_url = _first_json3(auto_captions[matched])
+            chosen_lang = matched
+
+    if chosen_url is None:
+        return None
+
+    try:
+        raw = _download_json3(chosen_url)
+    except TranscriptBlockedError:
+        raise  # a blocked download is a failure, not a miss
     return Transcript(
-        language=chosen_lang or "en",
+        language=chosen_lang or lang,
         lines=_parse_json3(raw),
     )

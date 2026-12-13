@@ -396,6 +396,8 @@
       chatMessages: [],   // [{role: "user"|"assistant", text}] chat bubbles
       chatActive: false,  // true while a chat job is running
       analysisLines: null,  // the done event's analysis lines (Área 28: the copy)
+      reportKey: null,    // the stored report's key (Área 29: the translate button)
+      translation: null,  // the report's transcript translation (Área 29c: the popup)
     };
   }
 
@@ -468,6 +470,8 @@
           content: mergedContent,
           pace: event.pace ?? null,
           analysisLines: event.analysis_lines || null,  // Área 28: the copy
+          reportKey: event.report_key || null,  // Área 29: the translate button
+          translation: (event.report && event.report.translation) || null,  // Área 29c: a stored translation
           chatMessages: [],  // clear interim messages; reportSections reads from report
           chatActive: false,
         };
@@ -510,6 +514,11 @@
           return { ...state, runAnalysis: event.result || null };
         }
         return state;
+      case "translate_done":
+        // Área 29c: the popup's translation job ended — the translation (or
+        // null when the languages match) stays on the state, so a popup
+        // reopened for the same report keeps it.
+        return { ...state, translation: event.translation || null };
       default:
         return state; // unknown type: the same state back
     }
