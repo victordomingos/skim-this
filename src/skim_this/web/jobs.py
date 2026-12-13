@@ -352,7 +352,12 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
     def _on_stage_end(stage: str, detail: Any, result: Any = None, usage: Any = None, elapsed: float = 0.0) -> None:
         _log.info("stage end: %s (%.1fs)%s", stage, elapsed,
                   f" tokens={usage.completion_tokens}" if usage is not None else "")
-        emit(events.stage_end(stage, detail, elapsed))
+        # 2026-12-13 (Área 32 follow-up): the analysis result rides the
+        # event — the page draws the cards when the stage lands, before
+        # the questions stream (what is seen follows the request order).
+        # The other stages deliver their results through their own events.
+        emit(events.stage_end(stage, detail, elapsed,
+                              result=result if stage == "analysis" else None))
 
     def _on_metadata(content: object) -> None:
         nonlocal _content
@@ -371,6 +376,47 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
 
     chapters_emitted = [False]
 
+    # Prototype (2026-12-12, thumb-skeleton): chapter frames are generated
+    # while the run is still going — the chapters are known as soon as the
+    # chapters stage fires its events, and the low-quality download is I/O
+    # that does not compete with the LLM.  Timestamps use the same 30-second
+    # buckets the chapter cards request (app.js: the href carries whole
+    # seconds from url_at, bucketed at t/30).  Buckets already scheduled are
+    # skipped, so the partial and the final chapters event (and the post-run
+    # fallback) do not re-run ffmpeg for the same frame.
+    _thumb_buckets: set[int] = set()
+    _thumb_lock = threading.Lock()
+
+    def _schedule_thumbs(chapters_list: list) -> None:
+        if _content is None or not chapters_list:
+            return
+        from . import chapter_thumbnails as _ct
+        from . import video_fetch as _vf
+        vid = _content.video_id
+        buckets: list[int] = []
+        with _thumb_lock:
+            for ch in chapters_list:
+                bucket = int(ch.start // 30) * 30
+                if bucket not in _thumb_buckets:
+                    _thumb_buckets.add(bucket)
+                    buckets.append(bucket)
+        if not buckets:
+            return
+
+        def _gen() -> None:
+            try:
+                _vf.ensure_video(vid, f"https://www.youtube.com/watch?v={vid}",
+                                 cache_dir)
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass  # silent: the cooldown prevents retry storms
+            for bucket in buckets:
+                try:
+                    _ct.generate_thumbnail(vid, bucket, cache_dir)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    pass  # missing ffmpeg, no cached video, etc.
+
+        threading.Thread(target=_gen, daemon=True, name="thumb-gen").start()
+
     def _on_chapters(chapters_list: list) -> None:
         # The chapters stage finished mid-run (all groups and retries): emit
         # now so the Chapters tab fills while the run continues (user,
@@ -380,6 +426,7 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
         if _content is None:
             return
         chapters_emitted[0] = True
+        _schedule_thumbs(chapters_list)
         emit(events.chapters(chapters_list, _content))
 
     def _on_chapters_partial(chapters_list: list) -> None:
@@ -390,6 +437,7 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
         # post-run duplicate.
         if _content is None:
             return
+        _schedule_thumbs(chapters_list)
         emit(events.chapters(chapters_list, _content))
 
     # 14q: a questions-only reuse computes nothing but the questions — the
@@ -497,34 +545,10 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
             # only (a path that computes chapters without firing the hook).
             if not chapters_emitted[0]:
                 emit(events.chapters(report.chapters, _content))
-            # 51 web: schedule async thumbnail generation for each chapter.
-            # Prototype (2026-12-11, option a): fetch a low-quality copy
-            # first so the frames exist at all.  Timestamps use the same
-            # 30-second buckets the chapter cards request (app.js: the href
-            # carries whole seconds from url_at, bucketed at t/30).
-            from . import chapter_thumbnails as _ct
-            from . import video_fetch as _vf
-            import threading as _th
-            def _gen_thumbs() -> None:
-                try:
-                    _vf.ensure_video(
-                        _content.video_id,
-                        f"https://www.youtube.com/watch?v={_content.video_id}",
-                        cache_dir)
-                except Exception:  # pylint: disable=broad-exception-caught
-                    pass  # silent: the cooldown prevents retry storms
-                seen: set[int] = set()
-                for ch in report.chapters:
-                    bucket = int(ch.start // 30) * 30
-                    if bucket in seen:
-                        continue
-                    seen.add(bucket)
-                    try:
-                        _ct.generate_thumbnail(
-                            _content.video_id, bucket, cache_dir)
-                    except Exception:  # pylint: disable=broad-exception-caught
-                        pass  # missing ffmpeg, no cached video, etc.
-            _th.Thread(target=_gen_thumbs, daemon=True, name="thumb-gen").start()
+            # 51 web / prototype (2026-12-12, thumb-skeleton): the frames are
+            # normally generated mid-run, from the chapters events; the bucket
+            # set makes this fallback a no-op when they fired.
+            _schedule_thumbs(report.chapters)
 
     if resume_entry is not None:
         # A resume: the freshly computed sections join the stored report under
@@ -560,6 +584,8 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
     history with an LLM-generated title.
     """
     from skim_this.history import _generate_chat_title
+    from skim_this.config import context_tokens
+    from skim_this.digest import DIGEST_MAX_CHARS, rolling_digest, valid_digest
     from skim_this.llm.budget import fit_transcript
     from skim_this.llm.__init__ import _answer_with_usage
     from skim_this.llm.budget import (chat_context_chars, fit_chat_history,
@@ -621,20 +647,51 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
             reserve = getattr(getattr(llm, "_config", None), "max_tokens", 4096)
             if not isinstance(reserve, int) or reserve <= 0:
                 reserve = 4096
-            ctx_chars = chat_context_chars(llm, reserve)
+            ctx_chars = chat_context_chars(llm, reserve, context_tokens(env))
             msgs = [(m.get("role", "user"), m.get("text", ""))
                     for m in spec.conversation if m.get("text")]
-            kept, notice = fit_chat_messages(ctx_chars, msgs)
-            if notice:
+
+            # Rolling digest (Área 33, Fase D): dropped messages are not
+            # lost — the dropped interval is summarised internally (never
+            # shown to the user) and sent as "earlier conversation".
+            # Incremental (only the newly dropped interval is summarised,
+            # folded into the previous text), cached on the session row;
+            # a failing summary falls back to the plain drop + notice.
+            session_key = spec.chat_session or None
+            digest = (history_store.chat_digest(session_key)
+                      if session_key else None)
+            probe, _ = fit_chat_messages(ctx_chars, msgs)
+            drop_count = len(msgs) - len(probe)
+            digested_ok = drop_count == 0
+            new_digest = digest
+            if (drop_count > 0 and ctx_chars is not None
+                    and ctx_chars > DIGEST_MAX_CHARS):
+                new_digest, digested_ok = rolling_digest(
+                    llm, chat_lang, digest,
+                    [f"{role}: {text}" for role, text in msgs], drop_count)
+            reserve_chars = (len(new_digest["text"])
+                             if digested_ok and new_digest else 0)
+            kept, notice = fit_chat_messages(ctx_chars, msgs,
+                                             reserve_chars=reserve_chars)
+            final_drop = len(msgs) - len(kept)
+            silent = drop_count if digested_ok else 0
+            if notice and not (digested_ok
+                               and notice.startswith("Earlier messages were dropped")
+                               and final_drop <= silent):
                 emit(events.notice(notice))
 
             # Build a system prompt for free-form chat.  Without an explicit
             # language instruction the small models drift between the question's
             # language and others (user saw Japanese answers on a Portuguese
             # chat, 2026-12-07) — so the instruction always goes in, as the
-            # system message the chat template honours.
+            # system message the chat template honours.  The digest (when up
+            # to date) rides in the same system message.
+            system_content = system_prompt(chat_lang)
+            if digested_ok and new_digest:
+                system_content += ("\n\nSummary of earlier conversation:\n"
+                                   + str(new_digest["text"]))
             chat_messages: list[dict[str, str]] = [
-                {"role": "system", "content": system_prompt(chat_lang)},
+                {"role": "system", "content": system_content},
             ]
             for role, text in kept:
                 chat_messages.append({"role": role, "content": text})
@@ -657,7 +714,7 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
             # change, so the entry updates in place — one row per session,
             # not one per question).  Without a session key the legacy path
             # saves the first question only, under the content-hash key.
-            session_key = spec.chat_session or None
+            # (session_key was computed in the fit above.)
 
             if session_key:
                 fresh = history_store.entry(session_key) is None
@@ -669,6 +726,7 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
                     model=resolved_model(llm, None),
                     provider=settings.provider,
                     key=session_key,
+                    digest=new_digest if digested_ok else None,
                 )
                 if key:
                     emit(events.chat_done(spec.question, answer, chat_key=key))
@@ -785,7 +843,7 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
         reserve = getattr(getattr(llm, "_config", None), "max_tokens", 4096)
         if not isinstance(reserve, int) or reserve <= 0:
             reserve = 4096
-        ctx_chars = chat_context_chars(llm, reserve)
+        ctx_chars = chat_context_chars(llm, reserve, context_tokens(env))
         history_pairs = [
             (str(p.get("question", "")), str(p.get("answer", "")))
             for p in (report.conversation_history or [])
@@ -794,14 +852,40 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
         t_chars = len(transcript_text)
         if ctx_chars is not None:
             t_chars = min(t_chars, ctx_chars)
-        pairs_to_send, notice = fit_chat_history(ctx_chars, t_chars, history_pairs)
-        if notice:
+
+        # Rolling digest (Área 33, Fase D): dropped pairs are not lost —
+        # the dropped interval is summarised internally (never shown to
+        # the user) and sent as "earlier conversation".  Incremental
+        # (only the newly dropped interval is summarised, folded into the
+        # previous text), cached on the report row; a failing summary
+        # falls back to the plain drop + notice.
+        digest = valid_digest(report.chat_digest)
+        probe, _ = fit_chat_history(ctx_chars, t_chars, history_pairs)
+        drop_count = len(history_pairs) - len(probe)
+        digested_ok = drop_count == 0
+        new_digest = digest
+        if (drop_count > 0 and ctx_chars is not None
+                and (ctx_chars - t_chars) > DIGEST_MAX_CHARS):
+            new_digest, digested_ok = rolling_digest(
+                llm, chat_lang, digest,
+                [f"Question: {q}\nAnswer: {a}" for q, a in history_pairs],
+                drop_count)
+        reserve_chars = (len(new_digest["text"])
+                         if digested_ok and new_digest else 0)
+        pairs_to_send, notice = fit_chat_history(
+            ctx_chars, t_chars, history_pairs, reserve_chars=reserve_chars)
+        final_drop = len(history_pairs) - len(pairs_to_send)
+        silent = drop_count if digested_ok else 0
+        if notice and not (digested_ok
+                           and notice.startswith("Earlier conversation was dropped")
+                           and final_drop <= silent):
             emit(events.notice(notice))
         q_text, _ = _answer_with_usage(
             llm, content, transcript_text, chat_lang, spec.question,
             on_token=lambda t: emit(events.chat_token(t)),
             budget=ctx_chars,
             previous=pairs_to_send,
+            digest=new_digest["text"] if digested_ok and new_digest else None,
             facts=facts,
             cancel=cancel,
         )
@@ -810,6 +894,8 @@ def run_chat(spec: "ChatSpec", emit: "Callable[[dict], None]", cancel: "threadin
         if spec.report_key:
             pairs = (report.conversation_history or []) + [{"question": spec.question, "answer": q_text}]
             report.conversation_history = pairs
+            if digested_ok and new_digest is not None:
+                report.chat_digest = new_digest
             history_store.put(entry.key, report, provider=entry.provider, model=entry.model,
                               sections=entry.sections, url=entry.url, lang=entry.lang, size=entry.size,
                               questions=entry.questions, refresh=entry.refresh, think=entry.think,

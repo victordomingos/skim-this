@@ -516,6 +516,7 @@ def _answer_with_usage(
     cancel: threading.Event | None = None,
     facts: list[str] | None = None,
     previous: Sequence[tuple[str, str]] = (),
+    digest: str | None = None,
 ) -> tuple[str, LlmUsage]:
     """Answer a single question via the LLM (with usage tracking).
 
@@ -532,6 +533,9 @@ def _answer_with_usage(
     conversation's context.  The caller bounds them to the model context
     (:func:`skim_this.llm.budget.fit_chat_history`).
 
+    *digest* (2026-12-12, Área 33 Fase D) is the internal rolling summary
+    of the turns that no longer fit — rendered as "earlier conversation".
+
     Returns ``(answer_string, LlmUsage)``.
     """
     on_start(f"Q{question_num}")
@@ -546,6 +550,7 @@ def _answer_with_usage(
         question=question,
         facts=facts,
         previous=previous,
+        digest=digest,
     )
 
     # Report the prompt to the caller.

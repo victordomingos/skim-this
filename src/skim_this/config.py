@@ -23,7 +23,7 @@ from .cache import default_cache_dir, default_data_dir
 __all__ = ("env_value", "resolve", "provider_chosen", "LlmSettings",
            "ENV_VARS", "DEFAULT_PROVIDER", "DEFAULT_API_KEY",
            "_max_tokens_display", "_provider_option",
-           "cache_dir", "data_dir")
+           "cache_dir", "data_dir", "context_tokens")
 
 ENV_VARS: tuple[str, ...] = (
     "LLM_PROVIDER", "LLM_MODEL", "LLM_API_BASE", "LLM_API_KEY",
@@ -60,6 +60,25 @@ def env_value(name: str, env: Mapping[str, str] | None = None) -> str | None:
         return None
     stripped = value.strip()
     return stripped if stripped else None
+
+
+def context_tokens(env: Mapping[str, str] | None = None) -> int | None:
+    """``LLM_CONTEXT_TOKENS``: the operator's hint about the model context.
+
+    Feeds the chat budget (:func:`skim_this.llm.budget.chat_context_chars`)
+    for servers that do not report ``context_length`` (OpenAI-compatible in
+    general, ``custom``).  A blank, invalid or non-positive value is
+    ``None`` — this is a hint, not a setting: a typo must not break the
+    chat.
+    """
+    raw = env_value("LLM_CONTEXT_TOKENS", env)
+    if raw is None:
+        return None
+    try:
+        tokens = int(raw)
+    except ValueError:
+        return None
+    return tokens if tokens > 0 else None
 
 
 def provider_chosen(

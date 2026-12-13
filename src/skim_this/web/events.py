@@ -130,7 +130,8 @@ def stage_start(stage: str, detail: object | None) -> dict:
     return {"type": "stage_start", "stage": stage, "index": index, "total": total, "question": question}
 
 
-def stage_end(stage: str, detail: object | None, elapsed: float) -> dict:
+def stage_end(stage: str, detail: object | None, elapsed: float,
+              result: object | None = None) -> dict:
     index: int | None = None
     total: int | None = None
     question: str | None = None
@@ -140,7 +141,7 @@ def stage_end(stage: str, detail: object | None, elapsed: float) -> dict:
                 index, question = detail[0], detail[1]
             else:
                 index, total = detail[0], detail[1]
-    return {
+    event = {
         "type": "stage_end",
         "stage": stage,
         "index": index,
@@ -148,6 +149,12 @@ def stage_end(stage: str, detail: object | None, elapsed: float) -> dict:
         "question": question,
         "elapsed": round(elapsed, 2),
     }
+    # 2026-12-13 (Área 32 follow-up): the analysis result rides its
+    # stage_end so the page draws the cards the moment the stage lands —
+    # before the questions stream (only the analysis stage carries one).
+    if result is not None:
+        event["result"] = result
+    return event
 
 
 def token(stage: str, text: str) -> dict:

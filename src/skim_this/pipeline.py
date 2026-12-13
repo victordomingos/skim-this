@@ -725,29 +725,10 @@ def run(
         on_chapters(chapters_result)
     _store_partial()
 
-    # ── Questions (after summary + keypoints) ──────────────────
-    if llm and questions:
-        question_results = []
-        for idx, q in enumerate(questions, start=1):
-            _check_cancel()
-            on_stage_start("question", (idx, q))
-            t_q = clock()
-            q_text, q_usage = _answer_with_usage(
-                llm, content, final_text, output_language, q,
-                on_start=on_llm_start, on_token=on_llm_token,
-                budget=budget, question_num=idx,
-                on_prompt=on_prompt,
-                cancel=cancel,
-            )
-            elapsed = clock() - t_q
-            on_stage_end("question", (idx, q), q_text, q_usage, elapsed)
-            for notice in reply_notices(f"question {idx}", q_usage):
-                on_notice(notice)
-            question_results.append({"question": q, "answer": q_text})
-            usage[f"question_{idx}"] = q_usage
-            _store_partial()
-
-    # ── Analysis (after summary, keypoints, questions) ─────────
+    # ── Analysis (after summary + keypoints, before questions) ───
+    # 2026-12-12 (user): the request order matches the tab order —
+    # Summary | Chapters | Analysis | Chat — so the analysis goes first
+    # and the questions (chat) are the last request.
     if llm and analysis_dimensions:
         _check_cancel()
         on_stage_start("analysis", None)
@@ -777,6 +758,28 @@ def run(
                 "stay empty. Run it again to ask the model once more."
             )
         _store_partial()
+
+    # ── Questions (last: chat is the final request — user, 2026-12-12) ──
+    if llm and questions:
+        question_results = []
+        for idx, q in enumerate(questions, start=1):
+            _check_cancel()
+            on_stage_start("question", (idx, q))
+            t_q = clock()
+            q_text, q_usage = _answer_with_usage(
+                llm, content, final_text, output_language, q,
+                on_start=on_llm_start, on_token=on_llm_token,
+                budget=budget, question_num=idx,
+                on_prompt=on_prompt,
+                cancel=cancel,
+            )
+            elapsed = clock() - t_q
+            on_stage_end("question", (idx, q), q_text, q_usage, elapsed)
+            for notice in reply_notices(f"question {idx}", q_usage):
+                on_notice(notice)
+            question_results.append({"question": q, "answer": q_text})
+            usage[f"question_{idx}"] = q_usage
+            _store_partial()
 
     # Apply the silent title translation (if any) to the content before
     # building the final Report.  Content is frozen: use replace + rebind.

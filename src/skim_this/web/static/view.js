@@ -390,6 +390,9 @@
       terminal: null,     // {type: done|error|cancelled, ...}
       report: null,       // the done report
       reportLang: null,   // the done event's language code (5d: analysis UI strings)
+      runAnalysis: null,  // the analysis result via its stage_end event (2026-12-13:
+                          // the cards appear when the stage lands, before the
+                          // questions stream)
       chatMessages: [],   // [{role: "user"|"assistant", text}] chat bubbles
       chatActive: false,  // true while a chat job is running
     };
@@ -495,6 +498,16 @@
         }
         return { ...state, chatMessages: msgs, chatActive: false };
       }
+      case "stage_end":
+        // 2026-12-13 (Área 32 follow-up): the analysis result rides its
+        // stage_end event — the cards appear as soon as the stage lands,
+        // before the questions stream, so what is seen follows the request
+        // order (Summary | Chapters | Analysis | Chat).  Other stages
+        // carry no result.
+        if (event.stage === "analysis") {
+          return { ...state, runAnalysis: event.result || null };
+        }
+        return state;
       default:
         return state; // unknown type: the same state back
     }
@@ -735,6 +748,13 @@
       const notice = detectedNotice(state.chapters);
       if (notice) out.push(notice);
       out.push(...chapterBlocks(state.chapters, state.content));
+    }
+    // The analysis cards appear when their stage lands (2026-12-13):
+    // before the questions stream — the view follows the request order
+    // (Summary | Chapters | Analysis | Chat).
+    const runningAnalysis = analysisBlock(state);
+    if (runningAnalysis) {
+      out.push({ kind: "heading", text: "Analysis" }, runningAnalysis);
     }
     if (state.questions.length) {
       // When chapters haven't arrived yet and we're past the question
@@ -1221,7 +1241,9 @@
 
   // Build the analysis block from report.analysis: one card per dimension
   function analysisBlock(state) {
-    const a = (state.report && state.report.analysis) || null;
+    // 2026-12-13: during a run the result arrives via stage_end
+    // (state.runAnalysis); after done it comes from the report.
+    const a = state.runAnalysis || (state.report && state.report.analysis) || null;
     if (!a) return null;
     const t = analysisUi(state.reportLang);  // 5d: the UI strings for this language
     // The English enums: they locate the current step on the scale (5d keeps

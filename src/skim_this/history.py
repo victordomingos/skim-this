@@ -45,6 +45,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from .digest import valid_digest
 from .models import (
     Chapter,
     ChapterSummary,
@@ -157,6 +158,7 @@ def report_to_data(report: Report) -> dict:
         "analysis": report.analysis,
         "chapters": None if report.chapters is None else _chapters_to_data(report.chapters),
         "conversation_history": report.conversation_history,
+        "chat_digest": report.chat_digest,
     }
 
 
@@ -183,6 +185,7 @@ def report_from_data(data: dict) -> Report:
         analysis=data["analysis"],
         chapters=chapters,
         conversation_history=data.get("conversation_history"),
+        chat_digest=data.get("chat_digest"),
     )
 
 
@@ -635,6 +638,7 @@ class ReportHistory:
         model: str | None = None,
         provider: str | None = None,
         key: str | None = None,
+        digest: dict | None = None,
     ) -> str | None:
         """Save a free-form chat session to the history.
 
@@ -649,6 +653,12 @@ class ReportHistory:
         writes the chat metadata (title, model, provider, source_kind) into
         the ``data`` JSON column.  Returns the key on success, ``None`` on
         storage failure.
+
+        *digest* (Área 33, Fase D) is the rolling summary of the conversation
+        the chat drops — ``{"text": str, "covered": int}```, stored in the
+        ``data`` JSON and never rendered.  ``None`` keeps the row's existing
+        digest (the save-at-send must not wipe it before the post-answer
+        save refreshes it); a new session key starts clean.
 
         If an entry with the same key already exists, its row is replaced:
         its ``created_at`` stays (the session was created then), and its
@@ -668,6 +678,7 @@ class ReportHistory:
             user_title = None
             stored_title = None
             created_at = None
+            existing_digest = None
             if existing and isinstance(existing[0], str):
                 created_at = existing[1]
                 try:
@@ -678,6 +689,7 @@ class ReportHistory:
                         stored = existing_data.get("title")
                         if isinstance(stored, str) and stored.strip():
                             stored_title = stored.strip()
+                        existing_digest = valid_digest(existing_data.get("digest"))
                 except (ValueError, TypeError):
                     pass
 
@@ -691,6 +703,9 @@ class ReportHistory:
                 "model": model,
                 "provider": provider,
             }
+            carried = valid_digest(digest) if digest is not None else existing_digest
+            if carried is not None:
+                chat_data["digest"] = carried
             conn.execute(
                 "INSERT OR REPLACE INTO reports"
                 " (key, video_id, title, channel, created_at, provider,"
@@ -750,6 +765,21 @@ class ReportHistory:
         except ValueError:
             return None  # corrupted row: a miss, not an error
         return value if isinstance(value, list) else None
+
+    def chat_digest(self, key: str) -> dict | None:
+        """The rolling digest stored for a chat session row (Área 33,
+        Fase D): ``{"text": str, "covered": int}`` from the ``data``
+        JSON, or ``None`` (missing row, no digest, corrupt data)."""
+        row = self._read("SELECT data FROM reports WHERE key = ?", (key,))
+        if row is None or not row[0]:
+            return None
+        try:
+            data = json.loads(row[0])
+        except ValueError:
+            return None
+        if isinstance(data, dict):
+            return valid_digest(data.get("digest"))
+        return None
 
     def entry(self, key: str) -> HistoryEntry | None:
         """The entry for one *key* (the same object :meth:`entries` would

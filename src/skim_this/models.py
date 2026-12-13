@@ -113,6 +113,9 @@ class Report:
     analysis: dict[str, object] | None = None
     chapters: list[ChapterSummary] | None = None
     conversation_history: list[dict[str, str]] | None = None
+    # Rolling digest of the conversation the chat drops (Área 33, Fase D):
+    # {"text": str, "covered": int} — internal, never rendered.
+    chat_digest: dict[str, object] | None = None
 
     def to_dict(self) -> dict:
         """Stable dict shape for JSON output."""

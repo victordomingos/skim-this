@@ -64,6 +64,7 @@ def build_prompt(
     question: str,
     facts: list[str] | None = None,
     previous: Sequence[tuple[str, str]] = (),
+    digest: str | None = None,
 ) -> str:
     """Build a question prompt for the LLM.
 
@@ -82,12 +83,19 @@ def build_prompt(
     most recent last, rendered between the facts and the question so a
     follow-up keeps the conversation's context (the report chat sends the
     pairs that fit the model context — :func:`skim_this.llm.budget.fit_chat_history`).
+
+    *digest* (2026-12-12, Área 33 Fase D) is the internal rolling summary
+    of the turns that no longer fit — rendered before *previous* as
+    "earlier conversation"; never shown to the user.
     """
     facts_text = ""
     if facts:
         facts_text = ("Context facts:\n"
                       + "\n".join(f"- {f}" for f in facts)
                       + "\n\n")
+    digest_text = ""
+    if digest:
+        digest_text = f"Summary of earlier conversation:\n{digest}\n\n"
     history_text = ""
     if previous:
         parts = [f"Question {i}: {q}\nAnswer {i}: {a}"
@@ -104,6 +112,7 @@ def build_prompt(
         f"Description: {description}\n"
         f"Transcript:\n{transcript}\n\n"
         f"{facts_text}"
+        f"{digest_text}"
         f"{history_text}"
         f"Question: {question}"
     )

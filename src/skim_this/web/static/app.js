@@ -1478,6 +1478,21 @@ function categorizeBlocks(state, blocks) {
 
 
 // Render blocks into report tabs.
+// Prototype (2026-12-12, thumb-skeleton): a chapter frame request, with a
+// per-URL attempt count so every re-render (draw() recreates the cards on
+// every event) asks for a fresh URL — a cached 404 never sticks while the
+// generation thread is still working.  The route drops the query string.
+const _thumbAttempts = new Map();
+
+function requestChapterThumb(slot) {
+  const url = slot.dataset.thumbUrl;
+  if (!url) return;
+  const n = (_thumbAttempts.get(url) || 0) + 1;
+  _thumbAttempts.set(url, n);
+  const img = slot.querySelector("img.chapter-thumb");
+  if (img) img.src = url + "?r=" + n;
+}
+
 function renderReportTabs({ sections }) {
   const activeSection = activeReportTab;
   const tabNames = ["summary", "chapters", "analysis", "chat"];
@@ -1507,17 +1522,35 @@ function renderReportTabs({ sections }) {
           if (i !== -1) {
             const vid = state.content ? state.content.video_id : null;
             if (vid && block.href) {
+              const tsMatch = block.href.match(/[?&]t=(\d+)/);
+              const ts = tsMatch ? String(Math.floor(Number(tsMatch[1]) / 30) * 30) : "0";
+              // Prototype (2026-12-12, thumb-skeleton): the slot shows a
+              // skeleton rectangle until the frame exists, then the image
+              // fades in — no layout shift (the slot is the final 120×68
+              // from the start).  Generation runs in parallel with the run
+              // (jobs.py) and right after it, so a 404 means "not yet":
+              // the old onerror dropped the image and the frame only
+              // appeared after a re-render (user screenshot, 2026-12-02).
+              // draw() re-renders the cards on every event, so each event
+              // is a fresh try — requestChapterThumb cache-busts the URL so
+              // a cached 404 never sticks.  The page is event-driven (no
+              // timers — test_app_js_is_plain).
+              const slot = document.createElement("span");
+              slot.className = "chapter-thumb-slot";
+              const skeleton = document.createElement("span");
+              skeleton.className = "chapter-thumb-skeleton";
               const thumb = document.createElement("img");
               thumb.className = "chapter-thumb";
               thumb.alt = "";
-              thumb.loading = "lazy";
-              const tsMatch = block.href.match(/[?&]t=(\d+)/);
-              const ts = tsMatch ? String(Math.floor(Number(tsMatch[1]) / 30) * 30) : "0";
-              thumb.src = "/api/chapter-thumb/" + vid + "/" + ts + ".jpg";
-              // The endpoint 404s when no frame was captured: drop the
-              // broken image instead of showing it (user screenshot, 2026-12-02).
-              thumb.onerror = () => thumb.remove();
-              parent.appendChild(thumb);
+              slot.appendChild(skeleton);
+              slot.appendChild(thumb);
+              slot.dataset.thumbUrl = "/api/chapter-thumb/" + vid + "/" + ts + ".jpg";
+              thumb.onload = () => {
+                thumb.classList.add("loaded");
+                skeleton.remove();
+              };
+              parent.appendChild(slot);
+              requestChapterThumb(slot);
             }
             const time = document.createElement("span");
             time.className = "time";

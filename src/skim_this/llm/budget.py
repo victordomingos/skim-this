@@ -159,19 +159,28 @@ CHAT_HISTORY_FALLBACK_PAIRS = 6
 CHAT_FALLBACK_MESSAGES = 12
 
 
-def chat_context_chars(llm: object, reserve_answer: int) -> int | None:
+def chat_context_chars(
+    llm: object,
+    reserve_answer: int,
+    context_override: int | None = None,
+) -> int | None:
     """Character budget for one chat turn (transcript + history + prompt).
 
     ``(context_length - RESERVED_TOKENS - reserve_answer)`` tokens,
     converted with :data:`CHARS_PER_TOKEN`; ``reserve_answer`` is the
     response limit (``LlmConfig.max_tokens``), so the answer always has
-    room.  Returns ``None`` when the model does not report its context
-    length (callers then use the fallback pair/message counts).  Floored
-    at :data:`MIN_BUDGET_CHARS`, like :func:`transcript_budget`.
+    room.  The context length comes from *context_override* when given
+    (``LLM_CONTEXT_TOKENS`` — the operator's hint for servers that do
+    not report one), else ``llm.context_length()``.  Returns ``None``
+    when neither yields a positive int (callers then use the fallback
+    pair/message counts).  Floored at :data:`MIN_BUDGET_CHARS`, like
+    :func:`transcript_budget`.
     """
-    cl = getattr(llm, "context_length", None)
-    ctx = cl() if callable(cl) else None
-    if not (isinstance(ctx, int) and ctx > 0):
+    ctx: object = context_override
+    if not (isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0):
+        cl = getattr(llm, "context_length", None)
+        ctx = cl() if callable(cl) else None
+    if not (isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0):
         return None
     return max(MIN_BUDGET_CHARS, (ctx - RESERVED_TOKENS - reserve_answer) * CHARS_PER_TOKEN)
 
@@ -180,15 +189,18 @@ def fit_chat_history(
     context_chars: int | None,
     transcript_chars: int,
     pairs: list[tuple[str, str]],
+    reserve_chars: int = 0,
 ) -> tuple[list[tuple[str, str]], str | None]:
     """Keep the most recent (question, answer) pairs that fit the chat budget.
 
     *context_chars* is the whole turn's character budget
     (:func:`chat_context_chars`); the transcript keeps its share first —
     it is the report chat's core context — and history fills what is
-    left, **oldest pairs dropped first**.  ``None`` (unknown context)
-    keeps the last :data:`CHAT_HISTORY_FALLBACK_PAIRS` pairs, no notice.
-    When not even the most recent pair fits, its answer is truncated with
+    left, **oldest pairs dropped first**.  *reserve_chars* (Área 33,
+    Fase D) reserves space for the rolling digest of the dropped
+    interval.  ``None`` (unknown context) keeps the last
+    :data:`CHAT_HISTORY_FALLBACK_PAIRS` pairs, no notice.  When not even
+    the most recent pair fits, its answer is truncated with
     :data:`CUT_MARKER`.  Returns ``(pairs_to_send, notice | None)``; the
     notice is user-visible when pairs were dropped or truncated.
     """
@@ -196,7 +208,7 @@ def fit_chat_history(
         return [], None
     if context_chars is None:
         return pairs[-CHAT_HISTORY_FALLBACK_PAIRS:], None
-    remaining = context_chars - transcript_chars
+    remaining = context_chars - transcript_chars - reserve_chars
     if remaining <= len(CUT_MARKER):
         return [], ("Earlier conversation was dropped to fit the model context.")
     total = sum(len(q) + len(a) for q, a in pairs)
@@ -222,6 +234,7 @@ def fit_chat_history(
 def fit_chat_messages(
     context_chars: int | None,
     messages: list[tuple[str, str]],
+    reserve_chars: int = 0,
 ) -> tuple[list[tuple[str, str]], str | None]:
     """Keep the most recent free-form messages that fit the chat budget.
 
@@ -229,23 +242,26 @@ def fit_chat_messages(
     transcript, so history gets the whole budget): ``None`` keeps the
     last :data:`CHAT_FALLBACK_MESSAGES` messages; otherwise the oldest
     messages are dropped first, and the most recent message is truncated
-    when it alone does not fit.  Returns ``(messages_to_send, notice | None)``.
+    when it alone does not fit.  *reserve_chars* (Área 33, Fase D)
+    reserves space for the rolling digest of the dropped interval.
+    Returns ``(messages_to_send, notice | None)``.
     """
     if not messages:
         return [], None
     if context_chars is None:
         return messages[-CHAT_FALLBACK_MESSAGES:], None
+    budget = context_chars - reserve_chars
     total = sum(len(text) for _, text in messages)
-    if total <= context_chars:
+    if total <= budget:
         return messages, None
     start = 0
     accumulated = total
-    while start < len(messages) - 1 and accumulated > context_chars:
+    while start < len(messages) - 1 and accumulated > budget:
         accumulated -= len(messages[start][1])
         start += 1
-    if accumulated > context_chars:
+    if accumulated > budget:
         role, text = messages[-1]
-        room = context_chars - len(CUT_MARKER)
+        room = budget - len(CUT_MARKER)
         if room <= 0:
             return [], ("Earlier messages were dropped to fit the model context.")
         return ([(role, text[:room] + CUT_MARKER)],

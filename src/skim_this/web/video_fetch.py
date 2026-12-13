@@ -26,9 +26,11 @@ Design notes:
 - **Serialised**: one lock — a lazy endpoint request waits for an in-flight
   download instead of starting a second one for the same video.
 
-Not yet done (follow-ups after the user's test pass): a settings toggle,
-integration with the storage-clear route, and tests for the jobs wiring
-(the module and the endpoint are covered).
+Not yet done (follow-ups after the user's test pass): a settings toggle and
+integration with the storage-clear route.  The jobs wiring landed with the
+thumb-skeleton prototype (2026-12-12): the chapters events schedule the
+frames mid-run, the post-run block is a fallback, and the wiring is tested
+(the module and the endpoint were covered before).
 """
 
 from __future__ import annotations

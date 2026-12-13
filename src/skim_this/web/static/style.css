@@ -1602,6 +1602,40 @@ textarea:focus {
   flex: none;
 }
 
+/* Prototype (2026-12-12, thumb-skeleton): the thumbnail slot — a skeleton
+   rectangle until the frame exists, then the image fades in.  The slot is
+   the final size from the start, so filling it shifts no layout. */
+.report-tab-panel .chapter .chapter-thumb-slot {
+  position: relative;
+  width: 120px;
+  height: 68px;
+  flex: none;
+}
+
+.report-tab-panel .chapter .chapter-thumb-skeleton {
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+  animation: thumb-pulse 1.6s ease-in-out infinite;
+}
+
+.report-tab-panel .chapter .chapter-thumb-slot .chapter-thumb {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.report-tab-panel .chapter .chapter-thumb-slot .chapter-thumb.loaded {
+  opacity: 1;
+}
+
+@keyframes thumb-pulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
+}
+
 /* The title column (user, 2026-12-11): the title + duration line, then the
    original title aligned under the translated one. */
 .report-tab-panel .chapter .ch-body {
