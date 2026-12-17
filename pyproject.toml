@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "skim-this"
 version = "0.1.0"
-description = "Skim YouTube videos with a local or remote LLM: summary, key points, questions and analysis."
+description = "Skim YouTube videos, webpages and text with a local or remote LLM: summary, key points, chapters, questions, analysis, chat and translation, from the CLI or a local web page."
 # yt-dlp needs >=3.11; youtube-transcript-api 1.2.4 caps at <3.15.
 requires-python = ">=3.11,<3.15"
 dependencies = [

@@ -31,6 +31,8 @@ print(report.keypoints)
 `summarize(url)` alone uses LM Studio on `localhost:1234` (it does not look for a server); `think=True` and `max_tokens=N` work as `--think` and
 `--max-tokens`. Pass `llm=` to use a session you built yourself (`make_llm(provider, model, api_base, api_key,
 think=…, max_tokens=…)`, or a `LazyLlm` that loads in the background).
+``no_llm=True`` (an option) runs the source without an LLM — metadata and transcript only: no session is built and the database stays out.
+``store=False`` (an option) keeps the database out entirely — no history check, no cache, no saving; that is what the CLI passes.
 
 To find a running server as the command line does, call `discover()`. It returns a `Found` (`provider`, `base_url`,
 `model`, `loads` — true only for the Ollama exception —, `max_chars` — 10 000 for `fm serve` — and `note`, the line
@@ -66,7 +68,8 @@ is `None`. `parse_sections("sc")` reads the same `-s` format as the CLI and rais
 the video at that point (`https://www.youtube.com/watch?v=ID&t=Ns`); `render.chapter_section(chapters, video=…)`
 puts it on each chapter title line as `Line.link`.
 
-**Cache and history.** One SQLite database holds what this computer stored: `YoutubeCache(path)` keeps YouTube
+**Cache and history.** One SQLite database holds what this computer stored — the web page and library callers;
+the command line stores nothing (2026-12-16, plano-cli-efemero). `YoutubeCache(path)` keeps YouTube
 metadata (7 days) and transcripts (forever), and remembers for 7 days that a video has no transcript. The path is
 the one database (`storage.STORE_FILE`, `skim-this.sqlite`), which `service.open_cache()` and
 `service.open_history()` open in the data folder (`resolve_data_dir()`: `SKIM_DATA_DIR` when set, else
@@ -98,12 +101,12 @@ so the same request shows the stored report without loading the model.
 | `src/skim_this/__init__.py` | Version string (`__version__`). |
 | `src/skim_this/__main__.py` | Entry point: `python -m skim_this …`. |
 | `src/skim_this/api.py` | The public API: everything a script or a GUI needs (`__all__`), plus `summarize(url)`. |
-| `src/skim_this/cli.py` | Typer CLI on top of `api.py`: argument parsing, validation by provider capabilities, terminal painting from the pipeline events, `--timing` footer, `--debug`. Escapes untrusted text for Rich and strips control characters. |
+| `src/skim_this/cli.py` | Typer CLI on top of `api.py`: argument parsing, validation by provider capabilities, terminal painting from the pipeline events, `--timing` footer, `--debug`. Ephemeral — every facade call carries `store=False`, no database (2026-12-16). Escapes untrusted text for Rich and strips control characters. |
 | `src/skim_this/cli_sources.py` | Source detection and validation for the CLI: which kind the arguments and flags give (YouTube, webpage, file, text) and that there is exactly one. |
 | `src/skim_this/pipeline.py` | The one orchestrator, `run()`: metadata → transcript → LLM calls, for every output format. Reports progress through events, and stops on `cancel`. Returns `(Report, usage_dict)`. |
-| `src/skim_this/service.py` | The request wiring shared by the CLI and the web page: `SummaryRequest`, `open_cache()` / `open_history()`, the background model build. No UI and no environment. |
+| `src/skim_this/service.py` | The request wiring of the web page: `SummaryRequest`, `open_cache()` / `open_history()`, the background model build. The CLI no longer uses it (it stores nothing). No UI and no environment. |
 | `src/skim_this/config.py` | `resolve()`: option > `LLM_*` variable > default; `cache_dir()` / `data_dir()` (`SKIM_CACHE_DIR` / `SKIM_DATA_DIR`, else the system folders). The only place that reads the environment. |
-| `src/skim_this/storage.py` | The one SQLite database behind the CLI and the web page (`skim-this.sqlite` in the data folder): the schema of its tables and the one-time migration of the legacy files. |
+| `src/skim_this/storage.py` | The one SQLite database behind the web page and the library callers (`skim-this.sqlite` in the data folder; the CLI stores nothing): the schema of its tables and the one-time migration of the legacy files (on the web page's first start). |
 | `src/skim_this/cache.py` | The per-system cache and data folders (pure functions), `YoutubeCache` (SQLite) and `cached_fetchers` for `run()`. |
 | `src/skim_this/history.py` | The report history: `ReportHistory` (SQLite), `history_key`, `report_to_data` / `report_from_data`. |
 | `src/skim_this/digest.py` | The rolling internal digest of a chat conversation that outgrows the model context (never shown to the user). |
@@ -228,17 +231,18 @@ line and the local web page). The tables below list what is implemented and what
   reasoning by default where the model allows it; notices for cut replies; a guard that stops replies that loop
 - Post-generation text analysis via `--analyze` / `-a` (the CLI asks sentiment, tone and pacing; the web page analyses five dimensions: sentiment, tone, structure, clarity, pacing)
 - `--debug` / `--debug-full`
-- A local YouTube cache (the one SQLite database in the system data folder): video info for 7 days, transcripts for
-  good, so a video already seen does not go back to YouTube; `--refresh`, `--no-cache`, `SKIM_CACHE_DIR`
-- A report history (SQLite in the system data folder): the same request shows the stored report without the LLM;
-  `SKIM_DATA_DIR`; `--cache-info`, `--cache-clear`
+- A local YouTube cache (the one SQLite database in the system data folder — the web page and library callers):
+  video info for 7 days, transcripts for good, so a video already seen does not go back to YouTube; `SKIM_CACHE_DIR`
+- A report history (the same database, for the web page): the same request shows the stored report without the
+  LLM; `SKIM_DATA_DIR`
 - An importable library, `skim_this.api`, with progress events and cancelling
 - Four sources per run: YouTube, webpage, local text file, pasted text (worked out from what you give it, overridable with flags)
-- Chat: a REPL in the terminal (`-c`, `--from-history`, `skim history`); a chat tab in the web page, with the conversations saved with the report
+- Chat: a REPL in the terminal (`-c`, after any run or free-form) and a chat tab in the web page, with the conversations saved with the report
+- The command line is ephemeral (2026-12-16): no history, no cache, no database — every run fetches fresh; `--no-llm` works on all four sources
 - Translation in the web page: the transcript (a YouTube track first, the model otherwise) and the description, stored with the report
 - Chapter thumbnails in the web page (generated on demand with `ffmpeg` from the cached video)
 - One-line error messages and exit codes 0 / 1 / 2
-- A local web page (`skim-this-serve`): URL, sections, language, size, custom questions, "Ask again"; result streams as written; settings (provider, API base, model, max tokens, think) stored in the one database; security (loopback-only Host, token check, CSP header); shared history with the CLI (same SQLite, same keys).
+- A local web page (`skim-this-serve`): URL, sections, language, size, custom questions, "Ask again"; result streams as written; settings (provider, API base, model, max tokens, think) stored in the one database; security (loopback-only Host, token check, CSP header); its own history and YouTube cache (the CLI is ephemeral).
 
 ### ❌ Not implemented — Deferred
 

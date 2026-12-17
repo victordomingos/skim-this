@@ -81,10 +81,9 @@ there next time you open it from the history.
 
 ## Stored reports
 
-The left column lists every report this computer stored, newest first, from
-the command line and the page alike (the same SQLite file and keys — a
-request from the page and a request from the CLI with the same options are
-the same entry). A search box filters by title, channel and model; two
+The left column lists every report the page made, newest first (the command
+line is ephemeral and stores nothing — the database is the page's). A search
+box filters by title, channel and model; two
 dropdowns filter by source and by model; rows of the same source can be
 grouped under one header; an edit mode renames or deletes them. Opening one
 needs no LLM and no YouTube call.

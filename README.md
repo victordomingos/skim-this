@@ -25,9 +25,10 @@ Some of what it does:
   on-device model through `fm serve`.
 - **Long videos are not truncated**: the transcript is processed in parts (at
   the video's chapters, when it has them) and condensed, so nothing is left out.
-- **Instant replays**: every report goes into a history shared by the command
-  line and the web page, and every fetched video is cached — a request you
-  already made is shown at once, with no LLM and no YouTube.
+- **Instant replays (web page)**: the page keeps every report in a
+  searchable history and caches the videos it fetched — a request you
+  already made is shown at once, with no LLM and no YouTube. The command
+  line is deliberately ephemeral: it stores nothing, every run is fresh.
 - **Chapters you can jump to**: each chapter links to the video at its start;
   the web page draws a thumbnail for each one.
 - **Translation**: the transcript and the description can be translated to the
@@ -133,13 +134,13 @@ special meaning there.
 opens the page in your browser: a tab per source, the report in tabs (summary,
 chapters, analysis, chat) as it is written, the transcript and the description
 translatable to the report's language, and the stored reports in a searchable
-history shared with the command line. See the
+history of its own. See the
 [web interface guide](docs/web.md).
 
 ## Documentation
 
 - [Command-line guide](docs/cli.md) — requirements, install, options, sources,
-  providers, chat, cache and history.
+  providers, chat and output.
 - [Web interface guide](docs/web.md) — the page, its tabs, translation,
   settings and security.
 - [Developers and reference](docs/dev.md) — the Python API, the architecture,

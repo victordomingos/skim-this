@@ -1,7 +1,7 @@
 # Skim This — command-line guide
 
 Everything about the `skim` and `skim-this` commands: requirements, options,
-sources, providers, output, cache and history. For what the project is and
+sources, providers and output. For what the project is and
 does, see the [README](../README.md); for the web page, see the
 [web interface guide](web.md).
 
@@ -13,7 +13,6 @@ does, see the [README](../README.md); for the web page, see the
 - [Sources](#sources)
 - [How a run works](#how-a-run-works)
 - [Chat](#chat)
-- [Cache and history](#cache-and-history)
 - [Flags](#flags)
 - [Environment variables](#environment-variables)
 - [Providers and default URLs](#providers-and-default-urls)
@@ -82,7 +81,6 @@ skim 'https://example.com/article'               # any other http(s) URL: the we
 skim --input-file notes.md                       # a local text file
 skim -t - < pasted-text.txt                      # text from stdin
 skim -c 'URL'                                    # after the run, keep asking in a chat REPL
-skim history                                     # the reports this computer stored
 skim -lm                                         # list models on the server (no URL needed)
 ```
 
@@ -109,56 +107,30 @@ video without chapters).
 
 A run follows the same steps, whatever the source:
 
-1. **History first.** A report already stored for that video and request is shown again at once — with no server
-   running and no network (see [Cache and history](#cache-and-history)). `--refresh` and `--no-cache` skip this.
-2. **The server.** When no provider, base URL or model was chosen, skim finds a running server by itself (see
+1. **The server.** When no provider, base URL or model was chosen, skim finds a running server by itself (see
    [Finding a server](#finding-a-server)).
-3. **The source.** The video's metadata and chapters (YouTube), the page's text, the file or the pasted text; for
+2. **The source.** The video's metadata and chapters (YouTube), the page's text, the file or the pasted text; for
    YouTube, the transcript in the requested language, else English, else any.
-4. **The LLM.** The model loads in the background while the source is fetched, and the report is written as the LLM
+3. **The LLM.** The model loads in the background while the source is fetched, and the report is written as the LLM
    streams it. Summary and key points share one call in `json` and `markdown` (two in the terminal, so each section
    streams); chapters, questions and analysis are separate calls.
-5. **Long transcripts** are processed in parts (cut at the video's chapters, when it has them) and the notes of all
+4. **Long transcripts** are processed in parts (cut at the video's chapters, when it has them) and the notes of all
    parts are condensed into the report, so nothing is left out. While the parts run, stderr shows `part i/n …`, and one
    line says when the transcript was split or cut. The mechanics are in the
    [developer reference](dev.md#how-it-works).
 
-Status messages go to stderr; in the `json` and `markdown` formats, stdout carries only the data.
+The command line stores nothing: every run fetches the source again and asks the LLM again (the web page keeps a
+searchable history and a YouTube cache). Status messages go to stderr; in the `json` and `markdown` formats, stdout
+carries only the data.
 
 ## Chat
 
 - `skim -c 'URL'`: after a successful run, a chat REPL over the same source — ask about the report, or about
   anything else. Ctrl-C stops the current answer, Ctrl-D leaves.
 - `skim -c` with no source: free-form chat with the model (a plain conversation, no report).
-- `skim history`: lists the reports this computer stored, newest first. `skim --from-history <key>` opens a chat REPL
-  over a stored report, by its key.
-- The terminal conversation lives in memory only; the web page's chat tab saves its conversation with the report (see
-  the [web interface guide](web.md)).
-- With `--no-llm` there is nothing to chat about (`-c` is ignored, with a note on stderr).
-
-## Cache and history
-
-One SQLite database — `skim-this.sqlite`, in the data folder (`SKIM_DATA_DIR`, else the system data folder) —
-holds what this computer stored, shared by the command line and the web page:
-
-- **The YouTube cache**: video info for 7 days and transcripts for good, so a video already seen does not go back
-  to YouTube; a video without a transcript is remembered as such for 7 days. A broken or unwritable cache never
-  stops a run — it just fetches.
-- **The report history**: every report this computer made, newest first, and it never expires. The same request
-  (same source and same options) is shown from it at once, with no server and no model. The history keys a report
-  by the request, so a run that finds a server automatically shares its reports with the same request run by hand
-  (`-p lmstudio`).
-- **The web page's settings** (the Settings panel), for completeness.
-
-The cache folder (`SKIM_CACHE_DIR`, else the system cache folder) holds the chapter thumbnails and the
-low-quality videos fetched to draw them. The legacy files of older versions (`youtube.sqlite`, `history.sqlite`,
-`web-settings.json`) are moved into the one database the first time it runs, and each is renamed to
-`<name>.pre-merge.bak`.
-
-The related flags: `--refresh` fetches the video info and the transcript from YouTube again and asks the LLM again
-(updates the cache); `--no-cache` reads and writes neither the cache nor the history; `--cache-info` (`-ci`) shows
-where the database is, how many entries the cache and the history hold and how big they are; `--cache-clear`
-(`-cc`) deletes the YouTube cache (the report history stays).
+- The conversations live in memory only — the command line stores nothing. The web page's chat tab saves its
+  conversation with the report (see the [web interface guide](web.md)).
+- With `--no-llm` there is nothing to chat about: `-c` starts no REPL, and `-q`/`-a` get a note on stderr.
 
 ## Flags
 
@@ -175,8 +147,6 @@ where the database is, how many entries the cache and the history hold and how b
 | `--save` | `-o` | — | Write the output to a file (plain text for `terminal`) |
 | `--include-transcript` | `-it` | off | Include the transcript text in the output |
 | `--no-llm` | `-nl` | off | Metadata + transcript only, no LLM calls; `-q` and `-a` are ignored, with a note on stderr |
-| `--refresh` | — | off | Fetch the video info and the transcript from YouTube again and ask the LLM again; update the cache and the report history |
-| `--no-cache` | — | off | Do not read or write the YouTube cache or the report history (cannot be used with `--refresh`) |
 | `--timing` | `-tm` | off | Elapsed times + model / token / reasoning stats |
 | `--timeout` | — | `120` | HTTP timeout in seconds (also the budget for waiting on a model load); every request streams, so it counts between pieces of the reply |
 | `--think` | — | off | Let the model reason before answering (slower; the reply limit becomes 16384). Without it, reasoning is turned off for the models that allow it (see "Reasoning and the reply limit" in the [developer reference](dev.md#how-it-works)) |
@@ -191,13 +161,10 @@ where the database is, how many entries the cache and the history hold and how b
 | `--input-file` | `-if` | — | Local text file (overrides the positional); see [Sources](#sources) |
 | `--text` | `-t` | — | Pasted text; `-` reads it from stdin (overrides the positional) |
 | `--chat` | `-c` | off | After a successful run, enter a chat REPL over the same source (Ctrl-C stops the current answer, Ctrl-D leaves) |
-| `--from-history` | — | — | Enter a chat REPL over a stored report, by its key (see `skim history`) |
 | `--cancel` | — | — | Cancel the run going on in the web page |
 | `--list-models` | `-lm` | — | List models on the server and show which one would be auto-selected (no URL needed) |
 | `--list-languages` | `-ll` | — | List the supported `--lang` codes (no URL needed) |
 | `--match-model` | `-mm` | — | Show which models match a partial name and which one wins (no URL needed) |
-| `--cache-info` | `-ci` | — | Show where the database is, how many entries the YouTube cache and the report history hold and how big they are (no URL needed) |
-| `--cache-clear` | `-cc` | — | Delete the YouTube cache; the report history stays (no URL needed) |
 | `--version` | `-v` | — | Print the version and the environment: Python, platform, packages, optional extras, providers and the `LLM_*` settings (the API key only as set / not set; an invalid `LLM_MAX_TOKENS` is shown and marked invalid). Runs before any other check. |
 | `--help` | `-h` | — | Show help |
 
@@ -213,8 +180,8 @@ override it. See [Sources](#sources).
 | `LLM_API_BASE` | preset default | Base URL override |
 | `LLM_API_KEY` | `no-key` | API key |
 | `LLM_MAX_TOKENS` | `4096` (`16384` with `--think`) | Reply limit per request (`--max-tokens`); a value that is not a whole number of 1 or more → exit 2 |
-| `SKIM_CACHE_DIR` | the system cache folder | The cache folder: the chapter thumbnails and the videos fetched for them (library: `resolve_cache_dir()`) |
-| `SKIM_DATA_DIR` | the system data folder | The data folder, where the one database lives (`skim-this.sqlite`: the YouTube cache, the report history, the page settings; library: `resolve_data_dir()`) |
+| `SKIM_CACHE_DIR` | the system cache folder | The cache folder: the chapter thumbnails and the videos fetched for them — the web page and library callers (library: `resolve_cache_dir()`) |
+| `SKIM_DATA_DIR` | the system data folder | The data folder, where the one database lives (`skim-this.sqlite`: the YouTube cache, the report history, the page settings) — the web page and library callers, not the command line (library: `resolve_data_dir()`) |
 
 Precedence: **flag > env > default**. An empty or blank value counts as not set, and surrounding spaces are removed.
 The same rule applies everywhere, including `--list-models` and `--match-model` (which also use `LLM_API_BASE`)
@@ -237,9 +204,7 @@ and `--version`. Only the command line reads these variables; the library takes 
 the server to use by itself. With any of them, nothing changes: the provider you chose, or LM Studio when only `-m`
 or `-b` is given. The web page works the same way when no provider, base URL or model is chosen.
 
-1. **The history first.** A report already stored for that video and request, from any of the servers below, is
-   shown again with no server running and no network. `--refresh` and `--no-cache` skip this, as always.
-2. **Then the servers, in this order**, about one second each:
+1. **The servers, in this order**, about one second each:
 
    | Order | Server | Address | Provider |
    |---|---|---|---|
@@ -249,7 +214,7 @@ or `-b` is given. The web page works the same way when no provider, base URL or 
    | 4 | `fm serve` (macOS 27 or later only) | `127.0.0.1:1976` | `custom` |
 
    The first server with a **loaded** model wins, and skim uses that model.
-3. **It never loads a model**, with one exception: when no server has a model loaded but Ollama runs with downloaded
+2. **It never loads a model**, with one exception: when no server has a model loaded but Ollama runs with downloaded
    models, skim uses Ollama's first downloaded model (not an embedding model), and Ollama loads it on the first
    request, which can take a while. LM Studio is never asked to load anything. (The `mlx` provider is the other
    exception in spirit: it runs the model in-process, with no server to load.)
@@ -264,8 +229,7 @@ What you see:
   model gets its own line (for LM Studio: load one in the app, or `lms load <model>`).
 
 When `fm serve` is the server found or chosen, skim applies its 10 000-character limit by itself (see below);
-`--max-chars` given still wins. The history key keeps the limit and the model as you asked for them, so an
-automatic run that finds LM Studio shares its stored reports with `-p lmstudio`.
+`--max-chars` given still wins.
 
 ## Apple's on-device model (macOS 27)
 
@@ -360,3 +324,5 @@ summarizing only the title and description.
 - **No automatic budget outside LM Studio**: with Ollama, MTPLX, OpenAI or a `custom` on an address other than
   `fm serve`'s, a transcript longer than the model's context is sent whole. Use `--max-chars` there.
 - Without `--lang`, the output is in English, not in the transcript's language.
+- **No local cache**: every run goes back to YouTube and asks the LLM again — a repeat run of the same video is a
+  full run (the web page caches and replays).
