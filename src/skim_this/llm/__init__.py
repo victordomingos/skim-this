@@ -1202,7 +1202,6 @@ def _follow_up_with_usage(
     question: str,
     *,
     previous: Sequence[tuple[str, str]] = (),
-    on_notice: Callable[[str], None] = lambda _: None,
     on_start: Callable[[str], None] = lambda _: None,
     on_token: Callable[[str], None] | None = None,
     on_prompt: Callable[[str, str, str], None] = lambda *a, **kw: None,

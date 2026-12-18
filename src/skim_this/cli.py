@@ -701,8 +701,9 @@ def _run_repl(
     """Interactive REPL loop: one question per line via follow_up().
 
     Reads stdin line by line (blank lines skipped).  Each line is sent as a
-    follow-up question.  Ctrl-C stops the current LLM call (``Cancelled``
-    path); Ctrl-D / EOF exits silently (exit code 0).  --no-llm → no REPL.
+    follow-up question.  Ctrl-C stops the current call and the loop continues;
+    Ctrl-C at the prompt, Ctrl-D / EOF exit silently (exit code 0).
+    --no-llm → no REPL.
     """
     # --no-llm: nothing to chat about.
     if llm is None:
@@ -741,13 +742,15 @@ def _run_repl(
     Console(file=sys.stderr).print()
     Console(file=sys.stderr).print(
         "[dim]Chat mode: type questions line by line. Ctrl-C stops the current "
-        "call; Ctrl-D / EOF exits.[/dim]"
+        "answer; Ctrl-D / EOF exits (Ctrl-C at the prompt exits too).[/dim]"
     )
     Console(file=sys.stderr).print()
 
     while True:
         try:
             line = sys.stdin.readline()
+        except KeyboardInterrupt:
+            break  # Ctrl-C at the prompt: exit (same as Ctrl-D)
         except EOFError:
             break
         if line == "":  # EOF
@@ -779,22 +782,27 @@ def _run_repl(
                 max_tokens=max_tokens,
                 timeout=timeout,
                 output_language=chat_lang,
+                on_notice=lambda msg: Console(file=sys.stderr).print(
+                    msg, style="dim", markup=False
+                ),
             )
             pairs.append((stripped, answer))
             console.print(answer, soft_wrap=True)
             print()  # blank line after answer
 
+        except KeyboardInterrupt:
+            # Ctrl-C during the call: stop it, keep the REPL going.  (Until
+            # 2026-12-18 nothing caught it here: Typer turned it into a
+            # silent exit 130 and the session died — while the prompt
+            # promised "stops the current call".)
+            Console(file=sys.stderr).print("stopped.")
+            print()  # blank line so next prompt is clean
+            continue
         except Exception as exc:
-            # Ctrl-C → Cancelled; other errors → print and continue.
-            if "Cancelled" in str(type(exc).__name__) or \
-               "cancel" in str(exc).lower():
-                Console(file=sys.stderr).print("stopped.")
-                print()  # blank line so next prompt is clean
-            else:
-                Console(file=sys.stderr).print(
-                    f"[red]Chat error: {_safe(str(exc))}[/red]"
-                )
-                print()  # blank line so next prompt is clean
+            Console(file=sys.stderr).print(
+                f"[red]Chat error: {_safe(str(exc))}[/red]"
+            )
+            print()  # blank line so next prompt is clean
             continue  # stay in the loop
 
 
@@ -814,11 +822,9 @@ def _run_free_repl(
     Reads stdin line by line, sends each line as a prompt.  The
     conversation history is kept in a system/user message list and
     passed to ``complete_chat_with_usage`` (when available) or
-    ``complete`` (fall-back two-string format).  Ctrl-D / EOF
-    exits; Ctrl-C stops the current call and continues.
+    ``complete`` (fall-back two-string format).  Ctrl-C stops the current
+    call and continues; Ctrl-C at the prompt, Ctrl-D / EOF exit.
     """
-    import threading
-
     try:
         from skim_this.config import DEFAULT_API_KEY, DEFAULT_PROVIDER
         llm = make_llm(
@@ -842,13 +848,16 @@ def _run_free_repl(
     Console(file=sys.stderr).print()
     Console(file=sys.stderr).print(
         "[dim]Free-form chat mode: type messages line by line. "
-        "Ctrl-C stops the current call; Ctrl-D / EOF exits.[/dim]"
+        "Ctrl-C stops the current answer; Ctrl-D / EOF exits (Ctrl-C at the "
+        "prompt exits too).[/dim]"
     )
     Console(file=sys.stderr).print()
 
     while True:
         try:
             line = sys.stdin.readline()
+        except KeyboardInterrupt:
+            break  # Ctrl-C at the prompt: exit (same as Ctrl-D)
         except EOFError:
             break
         if line == "":  # EOF
@@ -870,15 +879,17 @@ def _run_free_repl(
             console.print(answer, soft_wrap=True)
             print()  # blank line after answer
 
+        except KeyboardInterrupt:
+            # Ctrl-C during the call: stop it, keep the REPL going (as the
+            # post-run REPL, 2026-12-18).
+            Console(file=sys.stderr).print("stopped.")
+            print()
+            continue
         except Exception as exc:
-            if "cancel" in str(exc).lower():
-                Console(file=sys.stderr).print("stopped.")
-                print()
-            else:
-                Console(file=sys.stderr).print(
-                    f"[red]Chat error: {_safe(str(exc))}[/red]"
-                )
-                print()
+            Console(file=sys.stderr).print(
+                f"[red]Chat error: {_safe(str(exc))}[/red]"
+            )
+            print()
             continue
 
 
@@ -1219,8 +1230,8 @@ def main(
         rich_help_panel="Chat REPL",
         help="Enter interactive multi-turn chat mode (REPL). "
              "After a successful run. "
-             "Type questions line by line; Ctrl-C stops the current call, "
-             "Ctrl-D / EOF exits.",
+             "Type questions line by line; Ctrl-C stops the current answer; "
+             "Ctrl-D / EOF (or Ctrl-C at the prompt) exits.",
     ),
 
     # ── Debugging ──────────────────────────────────────────────────

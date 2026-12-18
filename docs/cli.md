@@ -126,15 +126,16 @@ carries only the data.
 ## Chat
 
 - `skim -c 'URL'`: after a successful run, a chat REPL over the same source — ask about the report (the answers
-  carry the video's content: transcript and description, fitted to the model context), or about anything else.
-  The answers follow the language you type in (`--lang` sets the default). Ctrl-C stops the current answer,
-  Ctrl-D leaves.
+  carry the video's content: title, description and transcript, fitted to the model context), or about anything else.
+  The answers follow the language you type in (`--lang` sets the default). Ctrl-C stops the current answer;
+  Ctrl-D (or Ctrl-C at the prompt) leaves.
 - `skim -c` with no source: free-form chat with the model (a plain conversation, no report) — the answers follow
   the language you type in (`--lang` sets the default), and a long conversation is bounded to the model context
   (oldest messages dropped first, with a note on stderr).
 - The conversations live in memory only — the command line stores nothing. The web page's chat tab saves its
   conversation with the report (see the [web interface guide](web.md)).
-- With `--no-llm` there is nothing to chat about: `-c` starts no REPL, and `-q`/`-a` get a note on stderr.
+- With `--no-llm` there is nothing to chat about: after a run, `-c` starts no REPL and the run stands; on its own,
+  `-c` exits with 1. `-q`/`-a` get a note on stderr.
 
 ## Flags
 
@@ -164,7 +165,7 @@ carries only the data.
 | `--webpage` | `-wp` | — | Explicit webpage URL (overrides the positional); see [Sources](#sources) |
 | `--input-file` | `-if` | — | Local text file (overrides the positional); see [Sources](#sources) |
 | `--text` | `-t` | — | Pasted text; `-` reads it from stdin (overrides the positional) |
-| `--chat` | `-c` | off | After a successful run, enter a chat REPL over the same source (Ctrl-C stops the current answer, Ctrl-D leaves) |
+| `--chat` | `-c` | off | After a successful run, enter a chat REPL over the same source (Ctrl-C stops the current answer; Ctrl-D or Ctrl-C at the prompt leaves) |
 | `--cancel` | — | — | Cancel the run going on in the web page |
 | `--list-models` | `-lm` | — | List models on the server and show which one would be auto-selected (no URL needed) |
 | `--list-languages` | `-ll` | — | List the supported `--lang` codes (no URL needed) |

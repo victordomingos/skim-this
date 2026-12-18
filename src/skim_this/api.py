@@ -627,7 +627,6 @@ def follow_up(
         options.get("output_language", "English"),  # type: ignore[arg-type]
         question,
         previous=pairs_to_send,
-        on_notice=options.get("on_notice", lambda _: None),  # type: ignore[arg-type]
         on_token=options.get("on_llm_token"),  # type: ignore[arg-type]
         on_prompt=options.get("on_prompt", lambda *a, **kw: None),  # type: ignore[arg-type]
         cancel=options.get("cancel"),  # type: ignore[arg-type]
