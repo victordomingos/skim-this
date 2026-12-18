@@ -76,6 +76,8 @@ from skim_this.llm.selection import (
 # ── fitting the context ────────────────────────────────────────────────────────
 
 from skim_this.llm.budget import (
+    chat_context_chars,
+    fit_chat_history,
     fit_transcript,
     transcript_budget,
 )
@@ -127,6 +129,7 @@ from skim_this.config import (
     LlmSettings,
     DEFAULT_API_KEY,
     DEFAULT_PROVIDER,
+    context_tokens,
     resolve as resolve_settings,
 )
 
@@ -309,6 +312,7 @@ def _run_source(
     timeout: int = 120,
     think: bool = False,
     max_tokens: int | None = None,
+    store: bool = True,
     **options: object,
 ) -> Report:
     """Run a full summarization given a source adapter.
@@ -322,6 +326,11 @@ def _run_source(
     :func:`~skim_this.pipeline.run`, builds the LLM (when
     *llm* is ``None``), and stores the result in history.
 
+    *store* (default ``True``) reads and writes the one database: the
+    history-first replay, the YouTube cache and remembering the result.
+    With ``False`` the run is ephemeral — no database is opened (the CLI
+    passes ``store=False``; decision of 2026-12-16, plano-cli-efemero).
+
     This is the private shared path used by
     :func:`summarize`, :func:`summarize_text`, :func:`summarize_file`,
     and :func:`summarize_webpage`.
@@ -333,6 +342,12 @@ def _run_source(
             "api_base, api_key"
         )
 
+    # ``no_llm`` through the facades' options (the CLI's --no-llm): no
+    # session is built, the pipeline runs without an LLM, and the database
+    # stays out (the old CLI rule: a --no-llm run neither reads nor writes
+    # the history).
+    no_llm = bool(options.pop("no_llm", False))
+
     # For YouTube: we do NOT call source.fetch() here; run() will use
     # the injected fetchers (tests provide them via **options).  For
     # non-YouTube we call source.fetch() and inject the result so run()
@@ -342,7 +357,6 @@ def _run_source(
         and callable(getattr(source, "transcript", None))
     )
 
-    source_url = source.url  # type: ignore[attr-defined]
     source_kind = "youtube"
 
     if not has_transcript_method:
@@ -352,9 +366,17 @@ def _run_source(
         options.setdefault("fetch_metadata", lambda _url: content)  # type: ignore[assignment]
         options.setdefault("fetch_transcript", lambda c, lang=None: transcript)  # type: ignore[assignment]
         source_kind = content.source_kind
+        # TextSource and FileSource carry no .url — the Content does
+        # ("text:" for both kinds); a WebpageSource's Content.url is the
+        # page URL, exactly like source.url.  (Bug fixed 2026-12-16: this
+        # line used to read source.url unconditionally, which crashed
+        # every summarize_text/summarize_file call.)
+        source_url = content.url
+    else:
+        source_url = source.url  # type: ignore[attr-defined]
 
     # Build the request for history keying.
-    if llm is None:
+    if llm is None and not no_llm:
         extra: dict[str, object] = {}
         if think:
             extra["think"] = True
@@ -390,25 +412,27 @@ def _run_source(
         refresh=options.get("refresh", False),  # type: ignore[arg-type]
     )
 
-    # Determine data_dir and cache_dir for this run.  The one database
-    # lives in the data folder; the cache folder is only the migration
-    # source of the legacy youtube.sqlite (ensure_migrated).
-    data_dir = resolve_data_dir()
-    cache_dir = resolve_cache_dir()
-    ensure_migrated(data_dir, cache_dir)
+    history = None
+    if store and not no_llm:
+        # Determine data_dir and cache_dir for this run.  The one database
+        # lives in the data folder; the cache folder is only the migration
+        # source of the legacy youtube.sqlite (ensure_migrated).
+        data_dir = resolve_data_dir()
+        cache_dir = resolve_cache_dir()
+        ensure_migrated(data_dir, cache_dir)
 
-    # Check history cache first (works for all source kinds).
-    history = open_history(data_dir)
-    cached = stored_report(history, request)
-    if cached is not None:
-        entry, report = cached
-        return report
+        # Check history cache first (works for all source kinds).
+        history = open_history(data_dir)
+        cached = stored_report(history, request)
+        if cached is not None:
+            entry, report = cached
+            return report
 
-    # No cache hit: run the pipeline.  For YouTube the injected
-    # fetchers come from the test (tests pass fetch_metadata and
-    # fetch_transcript via **options); only when no test-provided
-    # fetchers exist do we apply the YouTube cache.
-    if source_kind == "youtube":
+    # No cache hit (or storage off): run the pipeline.  For YouTube the
+    # injected fetchers come from the test (tests pass fetch_metadata and
+    # fetch_transcript via **options); only when no test-provided fetchers
+    # exist do we apply the YouTube cache — and only when storing.
+    if store and source_kind == "youtube":
         # Test may have injected its own fetchers; only apply cache
         # when none were provided.
         if "fetch_metadata" not in options or "fetch_transcript" not in options:  # type: ignore[operator]
@@ -422,9 +446,10 @@ def _run_source(
         **options,
     )
 
-    # Remember in history (all source kinds).
-    model_name = resolved_model(llm, model)
-    remember(history, request, result, model=model_name)
+    if store and history is not None:
+        # Remember in history (all source kinds).
+        model_name = resolved_model(llm, model)
+        remember(history, request, result, model=model_name)
 
     return result
 
@@ -543,10 +568,13 @@ def follow_up(
     *previous* is a sequence of ``(question, answer)`` pairs from
     earlier turns.  Returns ``(answer_string, LlmUsage)``.
 
-    Uses ``complete_chat_with_usage`` when the LLM supports it,
-    otherwise falls back to a flat two-string prompt.  Conversation
-    history is evicted from the front when it exceeds the model
-    context (:func:`fit_conversation`).
+    The request carries the source: title, description and the
+    transcript (fitted to the model context, like the web page's
+    chat).  Uses ``complete_chat_with_usage`` when the LLM supports
+    it, otherwise falls back to a flat two-string prompt.  The
+    conversation history fills what the transcript leaves — evicted
+    from the front when it exceeds the model context
+    (:func:`fit_chat_history`).
     """
     # Build the LLM (or use one passed via options).
     llm = options.get("llm")  # type: ignore[assignment]
@@ -573,25 +601,21 @@ def follow_up(
             **extra,
         )
 
-    # Build the context.
+    # Build the context: the transcript is the chat's core context
+    # (the web page's chat policy) — fitted to the model context
+    # first, then the conversation history fills what is left.
     transcript_text = report.transcript.text if report.transcript else None
 
-    # Get the LLM context length for budgeting.
-    cl = getattr(llm, "context_length", None)
-    context_length = cl() if callable(cl) else None
-    reserve_answer = getattr(llm, "_config", None)
-    if context_length is None:
-        context_length = 4096 * 4  # fallback estimate (DEFAULT_MAX_TOKENS * 4)
-    if reserve_answer is None:
+    reserve_answer = getattr(getattr(llm, "_config", None), "max_tokens", 4096)
+    if not isinstance(reserve_answer, int) or reserve_answer <= 0:
         reserve_answer = 4096
-    else:
-        reserve_answer = getattr(reserve_answer, "max_tokens", 4096)
 
-    # Fit the conversation.
-    from skim_this.llm.budget import fit_conversation
-    context_chars = (context_length - 3000) * 4 if context_length else None  # rough estimate
-    pairs_to_send, notice = fit_conversation(
-        context_chars or 100000, list(previous), context_length or 4096, reserve_answer,
+    ctx_chars = chat_context_chars(llm, reserve_answer, context_tokens())
+    if transcript_text and ctx_chars is not None:
+        transcript_text = fit_transcript(transcript_text, ctx_chars)
+    pairs_to_send, notice = fit_chat_history(
+        ctx_chars, len(transcript_text) if transcript_text else 0,
+        list(previous),
     )
     if notice:
         options.get("on_notice", lambda _: None)(notice)  # type: ignore[arg-type]

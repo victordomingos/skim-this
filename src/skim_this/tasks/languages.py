@@ -203,6 +203,11 @@ _WORD_VOCAB: dict[str, frozenset[str]] = {
         "pela", "num", "numa", "nesse", "nessa",
         "tanta", "tantas", "muita", "muitas", "muito", "porque", "porqué", "quem", "aqui", "por",
         "humano", "fascinante", "humano", "humano", "brasileiro", "brasileiro",
+        # 2026-12-16: PT-specific inflections/function words (the user's
+        # short questions — "em que língua estou a falar?" — scored 1, the
+        # shared "que", and fell back to English).  "estava" (ES) and
+        # "lingua" (IT) are excluded: they cross the boundary.
+        "estou", "estao", "falar", "fala", "voce", "entao", "nao",
     }),
     "Dutch": frozenset({
         "het", "zijn", "zijn", "zijn", "zijn",

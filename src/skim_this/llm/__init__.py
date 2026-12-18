@@ -1210,10 +1210,12 @@ def _follow_up_with_usage(
 ) -> tuple[str, LlmUsage]:
     """Multi-turn follow-up via the LLM (with usage tracking).
 
-    Assembles a message list from the base context and previous
-    question-answer pairs, appends the new question, and calls either
-    ``complete_chat_with_usage`` (when available) or falls back to
-    :func:`_fallback_prompt` (two-string format).
+    Assembles a message list from the base context (title,
+    description and the transcript, via :func:`build_context`) and
+    previous question-answer pairs, appends the new question, and
+    calls either ``complete_chat_with_usage`` (when available) or
+    falls back to the flat two-string format (base context +
+    :func:`_fallback_prompt`).
 
     Returns ``(answer, LlmUsage)``.  When the conversation exceeds the
     model context, oldest pairs are dropped first (:func:`fit_conversation`).
@@ -1229,8 +1231,12 @@ def _follow_up_with_usage(
     # Assemble the full message list.
     messages = _assemble_messages(system_text, user_text, previous, question)
 
+    # The flat fallback carries the base context too (title,
+    # description, transcript): question and history alone say nothing.
+    flat_prompt = user_text + "\n" + _fallback_prompt(question, previous)
+
     on_start("Follow-up")
-    on_prompt("Follow-up", system_text, _fallback_prompt(question, previous))
+    on_prompt("Follow-up", system_text, flat_prompt)
 
     # Try complete_chat_with_usage (message-list API).
     complete_fn = getattr(llm, "complete_chat_with_usage", None)
@@ -1238,8 +1244,7 @@ def _follow_up_with_usage(
         text, usage = complete_fn(messages, on_token=_wrap_token(on_token, cancel))
         return text, usage
 
-    # Fallback: build a flat two-string prompt and use complete().
-    flat_prompt = _fallback_prompt(question, previous)
+    # Fallback: flat two-string prompt via complete().
     call = _complete_for(llm)
     text, usage = call(
         system_text, flat_prompt, on_token=_wrap_token(on_token, cancel),

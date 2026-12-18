@@ -32,13 +32,14 @@ def build_context(
 
     Returns ``(system_text, user_text)`` where *system_text* is the
     language-specific system prompt and *user_text* describes the
-    source (kind, title, optional URL for YouTube).  The user text
-    is deterministic: same inputs → same bytes, independent of the
-    question.
+    source: title, description and the transcript when there is
+    one.  The user text is deterministic: same inputs → same bytes,
+    independent of the question — message-list callers keep the
+    same prefix across turns, so prompt caches hit.
 
-    The transcript text is not included (the budget system handles
-    transcript fitting separately).  When there is no transcript,
-    only title and description are included.
+    *transcript_text* is included as given; the caller fits it to
+    the model context first (:func:`skim_this.llm.budget.fit_transcript`).
+    When there is no transcript, only title and description are included.
     """
     system_text = (
         f"Answer questions about the content in "
@@ -51,6 +52,8 @@ def build_context(
     user_text = f"Video title: {title}\n"
     if description:
         user_text += f"Description: {description}\n"
+    if transcript_text:
+        user_text += f"Transcript:\n{transcript_text}\n"
     # Source kind is implicit (YouTube by default) — future tasks
     # may add explicit source_kind to the user text.
     return system_text, user_text

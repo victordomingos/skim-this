@@ -10,7 +10,6 @@ import json
 import re
 import sys
 import threading
-import time
 from typing import Any, Callable, Sequence
 
 import typer
@@ -22,7 +21,7 @@ from typer.core import TyperGroup
 from typer._click.core import Context
 
 from skim_this import render
-from skim_this.cli_sources import resolve_source, history_command, build_source
+from skim_this.cli_sources import resolve_source, build_source
 from skim_this.api import (
     DISCOVERY_PROVIDERS,
     InvalidUrlError,
@@ -51,26 +50,18 @@ from skim_this.api import (
     parse_sections,
     parse_video_id,
     provider_chosen,
-    resolve_cache_dir,
-    resolve_data_dir,
     resolve_language_name,
     resolve_settings,
     run,
     score_model,
     select_text_model,
     SIZES,
-    STORE_FILE,
-    ensure_migrated,
-    ReportHistory,
-    YoutubeCache,
-    SummaryRequest,
-    open_history,
-    stored_report,
-    remember,
-    youtube_fetchers,
     start_llm,
     follow_up,
     resolved_model,
+    summarize_text,
+    summarize_file,
+    summarize_webpage,
 )
 
 DEFAULT_PORT: int = 8765  # default web server port (must match web.__init__)
@@ -694,14 +685,6 @@ def _version_callback(value: bool) -> None:
 # ── Chat REPL (task 13) ──────────────────────────────────────────
 
 
-def _load_report_by_key(key: str, store: ReportHistory) -> Report | None:
-    """Load a stored report directly by key (bypasses SummaryRequest lookup)."""
-    try:
-        return store.get(key)
-    except Exception:
-        return None
-
-
 def _run_repl(
     report: object,
     llm: object | None,
@@ -727,6 +710,8 @@ def _run_repl(
             "[yellow]Chat mode requires an LLM (--no-llm is not supported).[/yellow]"
         )
         raise typer.Exit(1)
+
+    from skim_this.tasks.languages import _detect_question_language
 
     # Build the LLM (or use the one passed).
     llm_for_repl = llm
@@ -774,6 +759,13 @@ def _run_repl(
             continue
 
         try:
+            # The answer follows the question's language when the detector
+            # recognises it (the web page's policy, 2026-12-07) — else the
+            # run's output language.
+            detected = _detect_question_language(stripped)
+            chat_lang = (
+                resolve_language_name(detected) if detected else output_language
+            )
             answer, usage = follow_up(
                 report,  # type: ignore[arg-type]
                 stripped,
@@ -786,7 +778,7 @@ def _run_repl(
                 think=think,
                 max_tokens=max_tokens,
                 timeout=timeout,
-                output_language=output_language,
+                output_language=chat_lang,
             )
             pairs.append((stripped, answer))
             console.print(answer, soft_wrap=True)
@@ -847,12 +839,6 @@ def _run_free_repl(
     # Accumulate (question, answer) pairs for multi-turn context.
     pairs: list[tuple[str, str]] = []
 
-    # Simple system prompt for open conversation.
-    system_prompt = (
-        "You are a helpful assistant. "
-        "Answer questions and carry on a conversation naturally."
-    )
-
     Console(file=sys.stderr).print()
     Console(file=sys.stderr).print(
         "[dim]Free-form chat mode: type messages line by line. "
@@ -878,7 +864,6 @@ def _run_free_repl(
                 llm,
                 stripped,
                 pairs,
-                system_prompt,
                 output_language,
             )
             pairs.append((stripped, answer))
@@ -901,35 +886,60 @@ def _free_chat_turn(
     llm: Llm,
     question: str,
     previous: Sequence[tuple[str, str]],
-    system_prompt: str,
     output_language: str,
 ) -> str:
     """One free-form chat turn.
 
-    Builds a message list from system + previous Q/A + new question,
-    and calls ``complete_chat_with_usage`` (when available) or
-    ``complete`` (two-string fallback).
+    The system message carries the language instruction: the question's
+    language when the detector recognises it (the web page's policy,
+    2026-12-07), else the conversation's language (``--lang``, English
+    by default).  Builds the conversation from previous Q/A pairs + the
+    new question, bounded to the model context — the web page's policy:
+    the most recent messages fill the budget, oldest dropped first, and
+    with the context unknown a bounded recent tail (no notice).  The
+    system message rides on top, outside the budget.  Calls
+    ``complete_chat_with_usage`` (when available) or ``complete``
+    (two-string fallback).
     """
+    from skim_this.config import context_tokens
+    from skim_this.llm.budget import (
+        chat_context_chars, fit_chat_history, fit_chat_messages,
+    )
+    from skim_this.tasks import system_prompt as _task_system_prompt
+    from skim_this.tasks.languages import _detect_question_language
+
+    detected = _detect_question_language(question)
+    lang = resolve_language_name(detected) if detected else output_language
+    system_prompt = _task_system_prompt(lang)
+
+    reserve = getattr(getattr(llm, "_config", None), "max_tokens", 4096)
+    if not isinstance(reserve, int) or reserve <= 0:
+        reserve = 4096
+    ctx_chars = chat_context_chars(llm, reserve, context_tokens())
+
     # Try the chat (message-list) API.
     complete_fn = getattr(llm, "complete_chat_with_usage", None)
     if callable(complete_fn):
-        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        msgs: list[tuple[str, str]] = []
         for q, a in previous:
-            messages.append({"role": "user", "content": q})
-            messages.append({"role": "assistant", "content": a})
-        messages.append({"role": "user", "content": question})
-        # Fit conversation to context (drop oldest pairs if needed).
-        from skim_this.llm.budget import fit_conversation
-        max_tok = getattr(llm, "config", None)
-        if max_tok is not None and hasattr(max_tok, "max_tokens"):
-            messages = fit_conversation(messages, max_tok.max_tokens)  # type: ignore[arg-type]
-        text, _ = complete_fn(messages)  # type: ignore[arg-type]
+            msgs.append(("user", q))
+            msgs.append(("assistant", a))
+        msgs.append(("user", question))
+        kept, notice = fit_chat_messages(ctx_chars, msgs)
+        if notice:
+            Console(file=sys.stderr).print(notice, style="dim", markup=False)
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": system_prompt}]
+        messages += [{"role": role, "content": text} for role, text in kept]
+        text, _ = complete_fn(messages)
         return text
 
-    # Fallback: two-string format.
-    # Build a flat user prompt with conversation history.
+    # Fallback: two-string format — the pairs that fit the budget.
+    pairs, notice = fit_chat_history(ctx_chars, 0, list(previous))
+    if notice:
+        Console(file=sys.stderr).print(notice, style="dim", markup=False)
     parts: list[str] = []
-    for q, a in previous:
+    for q, a in pairs:
         parts.append(f"User: {q}\nAssistant: {a}")
     parts.append(f"User: {question}")
     user_prompt = "\n\n".join(parts)
@@ -959,7 +969,6 @@ def _dispatch_non_youtube(
     fmt: str,
     save: str | None,
     no_llm: bool,
-    no_cache: bool,
     provider: str | None,
     model: str | None,
     api_base: str | None,
@@ -982,7 +991,9 @@ def _dispatch_non_youtube(
 ) -> None:
     """Dispatch a non-YouTube source to the appropriate facade."""
     # Build options for the facade
-    options: dict[str, object] = {}
+    options: dict[str, object] = {"store": False}  # the CLI runs ephemeral (plano-cli-efemero)
+    if no_llm:
+        options["no_llm"] = True  # the facades skip the session; the pipeline runs LLM-less
     if lang:
         options["lang"] = lang
     options["output_language"] = output_language
@@ -993,15 +1004,32 @@ def _dispatch_non_youtube(
     if size:
         options["size"] = size
 
+    # One session for the run (and the REPL after it): the same
+    # make_llm call the free-form REPL makes — the flags win, then the
+    # defaults.  The CLI runs ephemeral: every facade call carries
+    # store=False, so the database stays out of it.
+    llm: object | None = None
+    if not no_llm:
+        from skim_this.config import DEFAULT_API_KEY, DEFAULT_PROVIDER
+        llm = make_llm(
+            provider if provider is not None else DEFAULT_PROVIDER,
+            model,
+            api_base,
+            api_key if api_key is not None else DEFAULT_API_KEY,
+            timeout=timeout,
+            **({"think": True} if think else {}),
+            **({"max_tokens": max_tokens} if max_tokens is not None else {}),
+        )
+
     # ── Route to the appropriate facade ────────────────────────
     if source_kind == "webpage":
-        report = summarize_webpage(str(source_value), **options)
+        report = summarize_webpage(str(source_value), llm=llm, **options)
     elif source_kind == "file":
-        report = summarize_file(str(source_value), **options)
+        report = summarize_file(str(source_value), llm=llm, **options)
     elif source_kind == "text":
         # Determine title/description from the text content.
         text_val = str(source_value)
-        report = summarize_text(text_val, **options)
+        report = summarize_text(text_val, llm=llm, **options)
     else:
         console.print(
             f"[red]Unknown source kind: {source_kind!r}[/red]"
@@ -1016,6 +1044,7 @@ def _dispatch_non_youtube(
         include_transcript=include_transcript,
         save=save,
     )
+    return report, llm
 
 
 @app.callback()
@@ -1153,30 +1182,6 @@ def main(
         help="HTTP request timeout in seconds (streaming + non-streaming).",
     ),
 
-    # ── Cache and history ──────────────────────────────────────────
-    no_cache: bool = typer.Option(
-        False, "--no-cache", "-nc",
-        rich_help_panel="Cache and history",
-        help="Do not read or write the YouTube cache.",
-    ),
-    refresh: bool = typer.Option(
-        False, "--refresh", "-r",
-        rich_help_panel="Cache and history",
-        help="Fetch from YouTube again and update the cache.",
-    ),
-    cache_info: bool = typer.Option(
-        False, "--cache-info", "-ci",
-        rich_help_panel="Cache and history",
-        help="Show where the YouTube cache and the report history are, "
-             "and how big (no URL needed).",
-    ),
-    cache_clear: bool = typer.Option(
-        False, "--cache-clear", "-cc",
-        rich_help_panel="Cache and history",
-        help="Delete the YouTube cache (the report history stays; "
-             "no URL needed).",
-    ),
-
     # ── Tools (no URL needed) ──────────────────────────────────────
     list_models: bool = typer.Option(
         False, "--list-models", "-lm",
@@ -1209,17 +1214,11 @@ def main(
     ),
 
     # ── Chat REPL (task 13) ───────────────────────────────────
-    from_history: str = typer.Option(
-        None, "--from-history",
-        rich_help_panel="Chat REPL",
-        help="Load a stored report by key and enter the REPL immediately. "
-             "Key is as printed by 'skim history'.",
-    ),
     chat: bool = typer.Option(
         False, "--chat", "-c",
         rich_help_panel="Chat REPL",
         help="Enter interactive multi-turn chat mode (REPL). "
-             "After a successful run, or immediately with --from-history. "
+             "After a successful run. "
              "Type questions line by line; Ctrl-C stops the current call, "
              "Ctrl-D / EOF exits.",
     ),
@@ -1237,68 +1236,9 @@ def main(
     ),
 ) -> None:
     """Summarize a YouTube video using a local or remote LLM."""
-    # The one database (storage.STORE_FILE) is ready before anything else:
-    # the legacy youtube.sqlite / history.sqlite / web-settings.json are
-    # moved into it once (idempotent, silent — a storage problem never
-    # breaks a run).
-    ensure_migrated(resolve_data_dir(), resolve_cache_dir())
     # When a subcommand is dispatched, skip the callback body.
     if ctx.invoked_subcommand is not None:
         return
-    # --no-cache and --refresh cannot be used together.
-    if no_cache and refresh:
-        console.print(
-            "[red]--no-cache and --refresh cannot be used together.[/red]"
-        )
-        raise typer.Exit(2)
-
-    # ── --cache-info / --cache-clear (no URL needed) ───────────────
-    if cache_info or cache_clear:
-        # One database holds both stores; "empty" means no rows.
-        _store_path = resolve_data_dir() / STORE_FILE
-
-        def _size(path: Path) -> str:
-            try:
-                n = path.stat().st_size
-            except OSError:
-                return "0 B"
-            if n < 1024:
-                return f"{n} B"
-            if n < 1024 * 1024:
-                return f"{n / 1024:.1f} KB"
-            return f"{n / 1024 / 1024:.1f} MB"
-
-        if cache_clear:
-            videos, transcripts = YoutubeCache(_store_path).counts()
-            if videos or transcripts:
-                YoutubeCache(_store_path).clear()
-                sys.stdout.write(f"Cleared the YouTube cache: {_store_path}\n")
-            else:
-                sys.stdout.write(f"The YouTube cache is already empty: {_store_path}\n")
-
-        if cache_info:
-            videos, transcripts = YoutubeCache(_store_path).counts()
-            if videos or transcripts:
-                v_label = "video" if videos == 1 else "videos"
-                t_label = "transcript" if transcripts == 1 else "transcripts"
-                sys.stdout.write(
-                    f"YouTube cache: {_store_path} — {videos} {v_label}, "
-                    f"{transcripts} {t_label}, {_size(_store_path)}\n"
-                )
-            else:
-                sys.stdout.write(f"YouTube cache: {_store_path} — empty\n")
-            report_count = ReportHistory(_store_path).count()
-            if report_count:
-                r_label = "report" if report_count == 1 else "reports"
-                sys.stdout.write(
-                    f"History: {_store_path} — {report_count} {r_label}, "
-                    f"{_size(_store_path)}\n"
-                )
-            else:
-                sys.stdout.write(f"History: {_store_path} — empty\n")
-
-        raise typer.Exit(0)
-
     # ── Cancel a running job on the web server ───────────────
     if cancel_job:
         import httpx
@@ -1781,16 +1721,9 @@ def main(
     if lang:
         lang_full = resolve_language_name(lang)
 
-    # ── Source resolution (task 12) ────────────────────────────
-    source_kind, source_value = resolve_source(
-        url,
-        video=video,
-        webpage=webpage,
-        input_file=input_file,
-        text=text,
-    )
-
     # ── Chat REPL: --chat standalone, no source (task 13) ──────
+    # Before source resolution: with no source, resolve_source exits 2 —
+    # the free-form REPL was unreachable until 2026-12-16.
     if chat and not (
             url or video or webpage or input_file or text):
         # User only passed --chat (or -c) without any content.
@@ -1825,42 +1758,14 @@ def main(
         )
         raise typer.Exit(0)
 
-    # ── Chat REPL: --from-history KEY (task 13) ──────────────────
-    if from_history:
-        # Conflicts with any explicit source: cannot both load a report
-        # and specify a new source.  (YouTube positional is also a source.)
-        if (url
-                or video or webpage or input_file or text):
-            console.print(
-                "[red]--from-history cannot be combined with a source "
-                "(--video, --webpage, --input-file, --text, or a positional "
-                "URL).[/red]"
-            )
-            raise typer.Exit(2)
-        # Load the stored report and enter REPL directly.
-        _hf_store = open_history(resolve_data_dir())
-        report = _load_report_by_key(from_history, _hf_store)
-        if report is None:
-            console.print(
-                f"[red]Report key '{from_history}' not found in history. "
-                "Use 'skim history' to list keys.[/red]"
-            )
-            raise typer.Exit(1)
-        _hf_store.close()
-        # Enter REPL with the loaded report (source-agnostic).
-        _run_repl(
-            report,
-            llm,  # type: ignore[arg-type]
-            provider=provider,
-            model=model,
-            api_base=api_base,
-            api_key=api_key,
-            think=think,
-            max_tokens=max_tokens,
-            timeout=timeout,
-            output_language=lang_full or "English",
-        )
-        raise typer.Exit(0)
+    # ── Source resolution (task 12) ────────────────────────────
+    source_kind, source_value = resolve_source(
+        url,
+        video=video,
+        webpage=webpage,
+        input_file=input_file,
+        text=text,
+    )
 
     # ── Handle "unknown" source kind (task 12) ────────────────
     if source_kind == "unknown":
@@ -1878,11 +1783,11 @@ def main(
 
     # ── Non-YouTube dispatch (task 12) ────────────────────────
     if source_kind != "youtube":
-        _dispatch_non_youtube(
+        rpt, repl_llm = _dispatch_non_youtube(
             source_kind, source_value,
             sections=sections_tuple, size=size, question=question,
             analysis=analyze, lang=lang, lang_full=lang_full,
-            fmt=fmt, save=save, no_llm=no_llm, no_cache=no_cache,
+            fmt=fmt, save=save, no_llm=no_llm,
             provider=provider, model=model, api_base=api_base,
             api_key=api_key, think=think, max_tokens=max_tokens,
             max_chars=max_chars, timeout=timeout,
@@ -1895,117 +1800,29 @@ def main(
         )
 
         # ── Chat REPL after non-YouTube run (task 13) ──────────
-        if chat and sys.stdin.isatty():
-            # Load the report that was just generated for REPL use.
-            _load_report_by_key_for_repl = None  # type: ignore[assignment]
-            # The facade writes to history; we can load it back.
-            if history_store is not None and request is not None:
-                _load_report_by_key_for_repl = stored_report(
-                    history_store, request
-                )
-                if _load_report_by_key_for_repl is not None:
-                    entry, rpt = _load_report_by_key_for_repl
-                    _run_repl(
-                        rpt,
-                        llm,
-                        provider=provider,
-                        model=model,
-                        api_base=api_base,
-                        api_key=api_key,
-                        think=think,
-                        max_tokens=max_tokens,
-                        timeout=timeout,
-                        output_language=lang_full or "English",
-                    )
-        raise typer.Exit(0)  # Facade handled everything for non-YouTube.
-
-    # ── Report history (before any LLM work) ───────────────────────
-    # The key is the *request* (the model as asked for, None when
-    # automatic), so a hit needs no model load: a stored report is shown
-    # instead of asking the LLM again, and YouTube is never asked.
-    # --refresh redoes everything (and stores the new report);
-    # --no-llm and --no-cache runs neither read nor write the history.
-    history_store: ReportHistory | None = None
-    request: SummaryRequest | None = None
-
-    def _build_request(
-        provider: str,
-        max_chars: int | None = None,
-    ) -> SummaryRequest:
-        return SummaryRequest(
-            url=source_value,
-            settings=LlmSettings(
+        # The report the dispatch just produced, and the session it used
+        # (both in memory — the CLI no longer reads or writes the DB).
+        # --no-llm: no session was built; the run stands, no REPL.
+        if chat and not no_llm and sys.stdin.isatty():
+            _run_repl(
+                rpt,
+                repl_llm,
                 provider=provider,
-                model=_settings.model,
-                api_base=_settings.api_base,
-                api_key=_settings.api_key,
-                max_tokens=_settings.max_tokens,
-            ),
-            source_kind=source_kind,
-            lang=lang,
-            output_language=lang_full or "English",
-            sections=sections_tuple,
-            size=size,
-            max_chars=max_chars,
-            questions=(
-                tuple(raw_questions) if raw_questions is not None else ()
-            ),
-            analysis_dimensions=(
-                tuple(analysis_dimensions)
-                if analysis_dimensions is not None
-                else None
-            ),
-            think=think,
-        )
-
-    def _find_and_show(store, items):
-        for item in items:
-            req = _build_request(item, max_chars=max_chars)
-            found = stored_report(store, req)
-            if found is not None:
-                entry, stored = found
-                when = time.strftime(
-                    "%Y-%m-%d %H:%M", time.localtime(entry.created_at),
-                )
-                Console(file=sys.stderr).print(
-                    f"From the history: {entry.model}, {when} "
-                    "(--refresh to run again).",
-                    style="dim",
-                    markup=False,
-                )
-                _show_finished_report(
-                    stored,
-                    fmt=fmt,
-                    sections=sections_tuple,
-                    include_transcript=include_transcript,
-                    save=save,
-                )
-                raise typer.Exit(0)
-        return None
-
-    if not no_llm and not no_cache:
-        history_store = open_history(resolve_data_dir())
+                model=model,
+                api_base=api_base,
+                api_key=api_key,
+                think=think,
+                max_tokens=max_tokens,
+                timeout=timeout,
+                output_language=lang_full or "English",
+            )
+        raise typer.Exit(0)  # The dispatch handled everything for non-YouTube.
 
     is_automatic = (
         not provider_chosen(option=provider, env=None)
         and _settings.api_base is None
         and _settings.model is None
     )
-
-    # Check history before any discovery.  The automatic run looks up
-    # DISCOVERY_PROVIDERS, any other run the one provider of _settings.
-    if history_store is not None and not refresh:
-        if is_automatic:
-            _find_and_show(
-                history_store, DISCOVERY_PROVIDERS,
-            )
-        else:
-            _find_and_show(
-                history_store, [_settings.provider],
-            )
-
-    # (a stored report needs no server; the model found is passed so
-    # nothing is loaded; the key keeps the limit as asked for)
 
     if not no_llm and is_automatic:
         try:
@@ -2039,17 +1856,11 @@ def main(
                 )
             finally:
                 _llm.close()
-        request = _build_request(
-            _settings.provider, max_chars=max_chars,
-        )
         _run_max_chars = (
             _found.max_chars if max_chars is None else max_chars
         )
     else:
         _llm_model = _settings.model  # For the LLM start (own variable).
-        request = _build_request(
-            _settings.provider, max_chars=max_chars,
-        )
         _run_max_chars = (
             max_chars if max_chars is not None else server_max_chars(
                 _settings.api_base,
@@ -2080,41 +1891,6 @@ def main(
         )
         model_name = _llm_model
 
-    # ── Build cache + fetchers (when cache is enabled) ───────────
-    _fetch_metadata = _fetch_transcript = None
-    _cache_hits: list[str] = []
-    _fetch_kwargs: dict[str, object] = {}
-    if not no_cache:
-        def _on_hit(kind: str) -> None:
-            _cache_hits.append(kind)
-
-        _fetch_metadata, _fetch_transcript = youtube_fetchers(
-            resolve_data_dir(), refresh=refresh, on_hit=_on_hit,
-        )
-        _fetch_kwargs = {
-            "fetch_metadata": _fetch_metadata,
-            "fetch_transcript": _fetch_transcript,
-        }
-
-    def _print_cache_notice() -> None:
-        parts: list[str] = []
-        if "metadata" in _cache_hits:
-            parts.append("video info")
-        if "transcript" in _cache_hits:
-            parts.append("transcript")
-        if parts:
-            Console(file=sys.stderr).print(
-                f"From the cache: {' and '.join(parts)} (--refresh to fetch again).",
-                style="dim",
-                markup=False,
-            )
-
-    def _on_notice_with_cache(
-        stage: str, detail: object, result: object, usage: object, elapsed: float,
-    ) -> None:
-        if stage == "fetch" and _cache_hits:
-            _print_cache_notice()
-
     # ── Terminal (streaming) path ────────────────────────────────
     if fmt == "terminal":
         # Compute active sections for terminal rendering (includes
@@ -2134,8 +1910,6 @@ def main(
                     sections=sections_tuple,
                     size=size,
                     max_chars=_run_max_chars,
-                    **_fetch_kwargs,
-                    on_stage_end=_on_notice_with_cache,
                 )
             except Exception as exc:
                 if isinstance(exc, InvalidUrlError):
@@ -2318,14 +2092,6 @@ def main(
         # Keep reference to video for transcript callback.
         _video_ref: object | None = None
 
-        # ── Terminal wrapper: printer.on_stage_end + cache notice ────
-        def _on_terminal_stage_end(
-            stage: str, detail: object, result: object, usage: object, elapsed: float,
-        ) -> None:
-            printer.on_stage_end(stage, detail, result, usage, elapsed)
-            if stage == "fetch" and _cache_hits:
-                _print_cache_notice()
-
         try:
             report, usage_dict = run(source_value,
                 llm=llm,
@@ -2352,8 +2118,7 @@ def main(
                 on_metadata=printer.on_metadata,
                 on_transcript=printer.on_transcript,
                 on_stage_start=printer.on_stage_start,
-                **_fetch_kwargs,
-                on_stage_end=_on_terminal_stage_end,
+                on_stage_end=printer.on_stage_end,
                 on_chapters=printer.on_chapters,
                 on_llm_start=lambda label: None,  # no-op for terminal (streaming already prints)
                 on_notice=lambda msg: Console(file=sys.stderr).print(
@@ -2391,13 +2156,6 @@ def main(
         # The build has finished: refresh the (full, resolved) model
         # name from the real config for the timing footer / save.
         model_name = resolved_model(llm, model_name)
-
-        # A successful run with an LLM keeps the report in the history
-        # (a miss, or the replacement a --refresh asks for).  A failed
-        # run never gets here, and --no-llm / --no-cache runs have no
-        # store.
-        if history_store is not None and request is not None:
-            remember(history_store, request, report, model=model_name)
 
         # Copy collected timings from the printer.
         elapsed_fetch = printer.elapsed_fetch
@@ -2483,6 +2241,23 @@ def main(
             with open(save, "w", encoding="utf-8") as f:
                 f.write(output)
 
+        # ── Chat REPL after a successful run (--chat, task 13) ────
+        # In memory, with the session the run used: the CLI is ephemeral
+        # (plano-cli-efemero) — nothing is read or written anywhere.
+        if chat and not no_llm and sys.stdin.isatty():
+            _run_repl(
+                report,
+                llm,
+                provider=_settings.provider,
+                model=model_name,
+                api_base=_settings.api_base,
+                api_key=_settings.api_key,
+                think=think,
+                max_tokens=max_tokens,
+                timeout=timeout,
+                output_language=lang_full or "English",
+            )
+
         raise typer.Exit(0)
 
     # ── JSON / Markdown path (no streaming) ──────────────────────
@@ -2510,8 +2285,6 @@ def main(
             ),
             questions=raw_questions,
             analysis_dimensions=analysis_dimensions,
-            **_fetch_kwargs,
-            on_stage_end=_on_notice_with_cache,
         )
     except Exception as exc:
         if isinstance(exc, InvalidUrlError):
@@ -2543,15 +2316,8 @@ def main(
         raise
 
     # The build has finished: refresh the (full, resolved) model name
-    # from the real config (for the history entry).
+    # from the real config (for the timing footer / save).
     model_name = resolved_model(llm, model_name)
-
-    # A successful run with an LLM keeps the report in the history
-    # (a miss, or the replacement a --refresh asks for).  A failed
-    # run never gets here, and --no-llm / --no-cache runs have no
-    # store.
-    if history_store is not None and request is not None:
-        remember(history_store, request, report, model=model_name)
 
     # Render, show and save the finished report.
     _show_finished_report(
@@ -2561,6 +2327,24 @@ def main(
         include_transcript=include_transcript,
         save=save,
     )
+
+    # ── Chat REPL after a successful run (--chat, task 13) ────
+    # In memory, with the session the run used: the CLI is ephemeral
+    # (plano-cli-efemero) — nothing is read or written anywhere.
+    # --no-llm: no session was built; the run stands, no REPL.
+    if chat and not no_llm and sys.stdin.isatty():
+        _run_repl(
+            report,
+            llm,
+            provider=_settings.provider,
+            model=model_name,
+            api_base=_settings.api_base,
+            api_key=_settings.api_key,
+            think=think,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            output_language=lang_full or "English",
+        )
 
     raise typer.Exit(0)
 
@@ -2638,18 +2422,6 @@ def _print_languages_list(
             else:
                 row_items.append("")
         console.print(row_fmt.format(*row_items))
-
-
-# ── History subcommand (task 12) ────────────────────────────────────
-
-
-@app.command("history", help="List report history (CLI subcommand).")
-def _history_cli(
-    limit: int = typer.Option(20, "--limit", "-L", help="Max entries to show (default 20)."),
-    as_json: bool = typer.Option(False, "--json", help="Print JSON instead of text table."),
-) -> None:
-    """Print the report history (CLI subcommand)."""
-    history_command(limit=limit, as_json=as_json)
 
 
 def entrypoint(argv: Sequence[str] | None = None) -> None:
