@@ -125,9 +125,13 @@ carries only the data.
 
 ## Chat
 
-- `skim -c 'URL'`: after a successful run, a chat REPL over the same source — ask about the report, or about
-  anything else. Ctrl-C stops the current answer, Ctrl-D leaves.
-- `skim -c` with no source: free-form chat with the model (a plain conversation, no report).
+- `skim -c 'URL'`: after a successful run, a chat REPL over the same source — ask about the report (the answers
+  carry the video's content: transcript and description, fitted to the model context), or about anything else.
+  The answers follow the language you type in (`--lang` sets the default). Ctrl-C stops the current answer,
+  Ctrl-D leaves.
+- `skim -c` with no source: free-form chat with the model (a plain conversation, no report) — the answers follow
+  the language you type in (`--lang` sets the default), and a long conversation is bounded to the model context
+  (oldest messages dropped first, with a note on stderr).
 - The conversations live in memory only — the command line stores nothing. The web page's chat tab saves its
   conversation with the report (see the [web interface guide](web.md)).
 - With `--no-llm` there is nothing to chat about: `-c` starts no REPL, and `-q`/`-a` get a note on stderr.

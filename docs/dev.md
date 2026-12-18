@@ -33,6 +33,7 @@ print(report.keypoints)
 think=…, max_tokens=…)`, or a `LazyLlm` that loads in the background).
 ``no_llm=True`` (an option) runs the source without an LLM — metadata and transcript only: no session is built and the database stays out.
 ``store=False`` (an option) keeps the database out entirely — no history check, no cache, no saving; that is what the CLI passes.
+``follow_up(report, question)`` answers a follow-up about a finished report — the request carries the title, description and transcript (fitted to the model context) plus the conversation pairs that fit; the CLI's ``-c`` REPL uses it.
 
 To find a running server as the command line does, call `discover()`. It returns a `Found` (`provider`, `base_url`,
 `model`, `loads` — true only for the Ollama exception —, `max_chars` — 10 000 for `fm serve` — and `note`, the line
