@@ -318,19 +318,11 @@ def run_summary(spec: "RunSpec", emit: "Callable[[dict], None]", cancel: "thread
             emit(events.notice(found.note))
         from_settings = dataclasses.replace(settings, provider=found.provider, model=found.model, api_base=found.base_url)
         max_chars = found.max_chars
-        # 49: explicitly load a downloaded model when discovered.
-        if found.loads:
-            try:
-                _llm = make_llm(found.provider, found.base_url, found.model,
-                                api_key="", timeout=30.0)
-                try:
-                    _llm.load_model(found.model)  # type: ignore[attr-defined]
-                except AttributeError:
-                    pass  # provider doesn't support explicit load (e.g. Ollama)
-                finally:
-                    _llm.close()
-            except Exception:
-                pass  # load failure: the pipeline will fail with a better error
+        # No eager load here: the old "49" block called make_llm with the
+        # base URL as the model and a load_model the clients never had — a
+        # dead call, swallowed, that could burn 30 s of probing per cold
+        # job.  The pipeline's LLM build (start_llm below) loads the
+        # discovered model where the job's progress shows it.
     else:
         from_settings = settings
         from skim_this.api import server_max_chars

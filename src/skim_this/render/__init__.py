@@ -15,7 +15,9 @@ from .common import (
     format_length,
     format_timestamp,
     format_upload_date,
+    metadata_line,
     sanitize,
+    section_header,
 )
 from .json_format import to_json
 from .markdown import to_markdown
@@ -35,7 +37,9 @@ __all__: tuple[str, ...] = (
     "format_timestamp",
     "format_upload_date",
     "layout",
+    "metadata_line",
     "sanitize",
+    "section_header",
     "speaking_pace",
     "to_json",
     "to_markdown",

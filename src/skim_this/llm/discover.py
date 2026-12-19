@@ -61,6 +61,7 @@ import httpx
 
 from skim_this.llm.base import LlmError
 from skim_this.llm.providers import Provider, get_provider
+from skim_this.llm.selection import NoModelError, pick_for_loadable
 
 
 class NoServerFound(LlmError):
@@ -215,14 +216,21 @@ def discover(
                     )
 
         # 49: LM Studio also runs with downloaded models.  When it reports
-        # no model loaded, try to load the first downloaded one explicitly.
+        # no model loaded, name one to load — picked the way auto-selection
+        # picks (RAM budget + hierarchy), never the blind first entry: the
+        # download list can start with a speculative head the server refuses
+        # to load standalone (user report, 2026-12-19 — an alphabetical
+        # dflash2@bf16 draft won the cold fallback and the run died while
+        # the user's real model sat downloaded a few entries later).
         for label, provider, models in states:
             if label == "LM Studio" and models is not None and len(models) == 0:
                 downloaded = provider.list_models()  # type: ignore[attr-defined]
-                model = next(
-                    (n for n in downloaded if "embed" not in n.lower()),
-                    None,
-                )
+                try:
+                    model = pick_for_loadable(
+                        provider, downloaded, provider.base_url,  # type: ignore[arg-type]
+                    )
+                except NoModelError:
+                    model = None  # nothing usable — fall through to NoServerFound
                 if model is not None:
                     return Found(
                         "lmstudio",

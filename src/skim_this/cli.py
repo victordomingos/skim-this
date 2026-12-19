@@ -16,6 +16,8 @@ import typer
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.markup import escape
+from rich.padding import Padding
+from rich.status import Status
 from rich.text import Text
 from typer.core import TyperGroup
 from typer._click.core import Context
@@ -91,6 +93,34 @@ class _SkimGroup(TyperGroup):
             opt.rich_help_panel = "Tools (no URL needed)"
         return opt
 
+    def _restore_unprovided(self, ctx: Context, tokens: list[str],
+                            before: dict) -> None:
+        """Keep the first parse's values for parameters the tokens omit.
+
+        A re-parse runs ``parse_args`` over **every** parameter, so the
+        ones the leftover tokens do not mention fall back to their
+        defaults — user report 2026-12-18: ``skim -c URL --size xl`` lost
+        ``chat`` (no REPL after the run) and ``-l pt`` / ``-tm`` given
+        before the URL died the same way.  Only parameters whose option
+        strings appear in *tokens* keep the re-parsed values; every other
+        parameter is restored to what the first parse saw.
+
+        *Tokens* must be a **snapshot** taken before the re-parse: click's
+        parser consumes the list in place, and an empty token set looks
+        like "nothing was mentioned" — the re-parse's own values would be
+        restored away (user report 2026-12-19: ``skim URL --size xs -c``
+        lost the REPL, and a ``--size`` after the URL was silently
+        dropped even when the REPL appeared).
+        """
+        token_set = set(tokens)
+        for param in self.get_params(ctx):
+            names = set(getattr(param, "opts", None) or ())
+            names |= set(getattr(param, "secondary_opts", None) or ())
+            if names and names & token_set:
+                continue  # the tokens carry this option — keep the new value
+            if param.name in before:
+                ctx.params[param.name] = before[param.name]
+
     def parse_args(self, ctx: Context, args: list[str]) -> list[str]:
         # ── Subcommand detection BEFORE calling parent ──────────────
         if args:
@@ -136,13 +166,15 @@ class _SkimGroup(TyperGroup):
         # Option-like in rest → re-parse with interspersed (handles URL --size m).
         if rest[0].startswith("-"):
             saved = ctx.allow_interspersed_args
-            original_url = ctx.params.get("url", "")
+            tokens = list(rest)
+            snapshot = list(tokens)  # click consumes `tokens` in place
+            before = dict(ctx.params)
             try:
                 ctx.allow_interspersed_args = True
-                rest = super().parse_args(ctx, rest)
-                # Re-parse clears url; restore it.
-                if original_url and not ctx.params.get("url"):
-                    ctx.params["url"] = original_url
+                rest = super().parse_args(ctx, tokens)
+                # The re-parse resets every parameter the tokens do not
+                # mention — restore those (see _restore_unprovided).
+                self._restore_unprovided(ctx, snapshot, before)
                 return rest
             finally:
                 ctx.allow_interspersed_args = saved
@@ -153,11 +185,19 @@ class _SkimGroup(TyperGroup):
         # If _protected_args is option-like, re-parse (don't dispatch subcommand).
         if ctx._protected_args and ctx._protected_args[0].startswith("-"):
             saved_inter = ctx.allow_interspersed_args
-            original_url = ctx.params.get("url", "")
+            tokens = list(ctx._protected_args) + list(ctx.args)
+            snapshot = list(tokens)  # click consumes `tokens` in place
+            before = dict(ctx.params)
             ctx.allow_interspersed_args = True
-            super().parse_args(ctx, list(ctx._protected_args) + ctx.args)
-            if original_url and not ctx.params.get("url"):
-                ctx.params["url"] = original_url
+            super().parse_args(ctx, tokens)
+            # The re-parse resets every parameter the tokens do not
+            # mention (the old code rescued only ``url``) — restore the
+            # rest to what the first parse saw (2026-12-18).  The snapshot
+            # matters: click emptied ``tokens`` during the parse, and an
+            # empty set would reset the re-parse's own values too
+            # (2026-12-19: ``URL --size xs -c`` lost the REPL; a size
+            # after the URL was silently dropped).
+            self._restore_unprovided(ctx, snapshot, before)
             ctx._protected_args = []
             ctx.args = []
             ctx.allow_interspersed_args = saved_inter
@@ -267,20 +307,26 @@ def _start_llm(
     )
 
 
-def _await_model(llm: object, *, to_stderr: bool = False) -> object:
+def _await_model(llm: object) -> object:
     """Wait for a background LLM build to finish (no-op for real LLMs).
 
     Prints a short status line when the wait is actually needed, so the
     user sees something while the model loads (the header is already on
     screen).  Raises the stored error if the build failed.
 
-    With *to_stderr*, the status line goes to stderr — used by the
-    json/markdown paths so stdout stays pure data.
+    The line goes to stderr — stdout carries the report (or pure data in
+    json/markdown).  On a terminal it is an animated ``Status`` spinner
+    that disappears when the model is ready and the streaming starts
+    (Área 27, 2026-12-18); anywhere else a static dim line.
     """
     if not isinstance(llm, LazyLlm):
         return llm
     if not llm.ready:
-        target = Console(file=sys.stderr) if to_stderr else console
+        target = Console(file=sys.stderr)
+        if target.is_terminal:
+            with Status("[dim]  Loading model …[/dim]", console=target,
+                        spinner="dots"):
+                return llm.resolve()
         target.print("[dim]  Loading model …[/dim]")
     return llm.resolve()
 
@@ -288,14 +334,15 @@ def _await_model(llm: object, *, to_stderr: bool = False) -> object:
 def _render_terminal(report: Report, sections: tuple[str, ...]) -> str:
     """Build a rich terminal output string.
 
-    Delegates to ``skim_this.render.layout`` and wraps each line's
-    text in Rich markup.  Lines with a ``link`` are wrapped in
-    ``[link={url}]…[/link]`` around the styled, escaped text.
+    Delegates to ``skim_this.render.layout`` (at the console width —
+    Área 27) and wraps each line's text in Rich markup.  Lines with a
+    ``link`` are wrapped in ``[link={url}]…[/link]`` around the styled,
+    escaped text.
     The ``plain`` argument was removed — use
     ``skim_this.render.to_text`` for plain output.
     """
     parts: list[str] = []
-    for line in render.layout(report, sections):
+    for line in render.layout(report, sections, width=console.width):
         if line.style:
             inner = f"[{line.style}]{_safe(line.text)}[/{line.style}]"
         else:
@@ -318,10 +365,9 @@ def _show_finished_report(
     """Show and save a finished, non-streaming report the way the
     json/markdown path does at the end of a run: ``json`` on stdout,
     ``markdown`` rendered, ``terminal`` as the plain ``_render_terminal``
-    layout (as for ``--no-llm``); ``-it`` adds the transcript to the
-    rendered sections; ``-o`` saves the file as usual (plain text for
-    ``terminal``).  Also used for a report shown from the history, which
-    is a finished report that never went through streaming.
+    layout (as for ``--no-llm`` and the non-YouTube sources); ``-it``
+    adds the transcript to the rendered sections; ``-o`` saves the file
+    as usual (plain text for ``terminal``).
     """
     if include_transcript:
         active_sections = sections + ("transcript",)
@@ -653,11 +699,11 @@ def _format_timing(
 
 # ── Terminal output (streaming) ──────────────────────────────────────
 
-def _print_analysis(analysis: dict[str, object]) -> None:
+def _print_analysis(analysis: dict[str, object], width: int = 80) -> None:
     """Print the analysis result in terminal format."""
     if not analysis:
         return
-    console.print("[bold]── Analysis ──────────────────────────[/bold]")
+    console.print(f"[bold]{render.section_header('Analysis', width)}[/bold]")
     for line in render.analysis_lines(analysis):
         console.print(line, soft_wrap=True, markup=False)
 
@@ -787,7 +833,11 @@ def _run_repl(
                 ),
             )
             pairs.append((stripped, answer))
-            console.print(answer, soft_wrap=True)
+            # The answer is indented two spaces (Área 27): it sits apart
+            # from the question the user typed.  Padding indents every
+            # rendered line, wrapped ones included; Text keeps the model's
+            # brackets literal.
+            console.print(Padding(Text(answer), (0, 0, 0, 2)))
             print()  # blank line after answer
 
         except KeyboardInterrupt:
@@ -876,7 +926,11 @@ def _run_free_repl(
                 output_language,
             )
             pairs.append((stripped, answer))
-            console.print(answer, soft_wrap=True)
+            # The answer is indented two spaces (Área 27): it sits apart
+            # from the question the user typed.  Padding indents every
+            # rendered line, wrapped ones included; Text keeps the model's
+            # brackets literal.
+            console.print(Padding(Text(answer), (0, 0, 0, 2)))
             print()  # blank line after answer
 
         except KeyboardInterrupt:
@@ -1851,22 +1905,12 @@ def main(
             api_base=_found.base_url,
         )
         _llm_model = _found.model  # For the LLM start (own variable).
-        # 49: explicitly load a downloaded model when discovered.
-        if _found.loads:
-            _llm = make_llm(_settings.provider, _settings.api_base,
-                            _settings.model, api_key=_settings.api_key or "",
-                            timeout=_settings.max_tokens)
-            try:
-                _llm.load_model(_found.model)  # type: ignore[attr-defined]
-            except AttributeError:
-                pass  # provider doesn't support explicit load (e.g. Ollama)
-            else:
-                Console(file=sys.stderr).print(
-                    f"Model {escape(_found.model)} loaded.", style="dim",
-                    markup=False,
-                )
-            finally:
-                _llm.close()
+        # The load itself belongs to the background build below (with the
+        # ``_await_model`` spinner, Área 27): the old "49" eager block
+        # passed the base URL as the model and then called a
+        # ``load_model`` the clients never had — a silent no-op until
+        # ``make_llm`` started ensuring the load, when it became a crash
+        # on every cold server (user report, 2026-12-18).
         _run_max_chars = (
             _found.max_chars if max_chars is None else max_chars
         )
@@ -1952,13 +1996,28 @@ def main(
 
         # ── Terminal printer: turns pipeline.run events into terminal output ──
         class _Tprinter:
-            """Produces the same terminal output that the old terminal runner did."""
+            """Paints the terminal from the pipeline events.
 
-            def __init__(self) -> None:
+            Área 27 (2026-12-18): the screen and the ``-o`` files share
+            one format — ``render.layout()`` is the source of truth
+            (``section_header``/``metadata_line``), section headers are
+            padded to the terminal width, question answers are indented,
+            and exactly one blank line separates the sections.
+            """
+
+            def __init__(self, writer: Callable[[str], None], width: int) -> None:
+                self._writer = writer
+                self._width = width
                 self._questions_asked = 0
-                self._questions_total = len(raw_questions) if raw_questions else 0
                 self._analysis_done = False
                 self._content: object | None = None
+                # Blank-line bookkeeping (Área 27): ``_ended_nl`` says
+                # whether the output so far ends with a newline — a
+                # ``print()`` after an open line only closes it, so
+                # ``_ensure_blank`` prints one or two.
+                self._ended_nl = True
+                self._in_answer = False
+                self._answer_started = False
                 # Timing values collected by on_stage_end.
                 self.elapsed_fetch = 0.0
                 self.elapsed_summary = 0.0
@@ -1969,6 +2028,45 @@ def main(
                 # "part" + "condense" stages share one timing slot.
                 self.elapsed_parts = 0.0
 
+            def _ensure_blank(self) -> None:
+                """Make exactly one blank line precede the next heading."""
+                if not self._ended_nl:
+                    print()  # closes the open line — no visible blank yet
+                print()
+                self._ended_nl = True
+
+            def _heading(self, title: str) -> None:
+                self._ensure_blank()
+                console.print(
+                    f"[bold]{render.section_header(title, self._width)}[/bold]"
+                )
+                self._ended_nl = True
+
+            def handle_token(self, token: str) -> None:
+                """Print one streamed token; question answers are indented.
+
+                The first token of an answer carries the two-space indent
+                and every newline is followed by one (Área 27), so the
+                answer sits apart from its ``── Q:`` line.  Any other
+                stream (summary, key points) passes through untouched.
+                """
+                if not token:
+                    return
+                if self._in_answer:
+                    if not self._answer_started:
+                        token = "  " + token
+                        self._answer_started = True
+                    if "\n" in token:
+                        token = token.replace("\n", "\n  ")
+                self._writer(token)
+                self._ended_nl = token.endswith("\n")
+
+            def end(self) -> None:
+                """Close the output: terminate the last line if a stream
+                left it open (no trailing blank line — Área 27)."""
+                if not self._ended_nl:
+                    print()
+
             def on_metadata(self, content: object) -> None:
                 self._content = content
                 # Debug: print model config and source info.
@@ -1976,31 +2074,32 @@ def main(
                     print()  # blank line before debug header
                     _print_debug_info(llm, content)
 
-                # Print metadata + title IMMEDIATELY (before any LLM calls).
+                # Print metadata + title IMMEDIATELY (before any LLM
+                # calls) — the same lines ``layout()`` renders for the
+                # files (Área 27: one format for screen and ``-o``).
                 print()  # blank line before content
-                print(f"  {render.sanitize(content.title)}")
-
-                ud = getattr(content, "upload_date", None)
-                if ud and len(ud) == 8 and ud.isdigit():
-                    ud = f"{ud[:4]}-{ud[4:6]}-{ud[6:8]}"
-                # Build the header line: add chapter count when present.
-                ch_str = ""
-                chapters = getattr(content, "chapters", None)
-                if chapters:
-                    n = len(chapters)
-                    if n:
-                        ch_str = f"  ·  {render.chapter_count(n)}"
-                print(
-                    f"  {render.sanitize(content.channel)}  ·  {render.format_duration(content.duration)}"
-                    + ch_str
-                    + (f"  ·  {render.sanitize(ud)}" if ud else "")
-                )
+                console.print(Text(render.sanitize(content.title), style="bold"))
+                print(render.metadata_line(content))
+                self._ended_nl = True
 
             def on_transcript(self, transcript: object | None) -> None:
+                # The transcript stats line — layout()'s header block.
+                if transcript is not None:
+                    console.print(
+                        f"[dim]Transcript: {transcript.word_count} words "
+                        f"({render.sanitize(transcript.language)})[/dim]"
+                    )
+                    self._ended_nl = True
                 # Display transcript text when requested (before LLM calls).
                 if include_transcript and transcript:
-                    console.print("[bold]── Transcript ────────────────────────────[/bold]")
-                    print(f"  {render.sanitize(transcript.text)}")
+                    self._ensure_blank()
+                    console.print(
+                        "[bold]"
+                        + render.section_header("Transcript", self._width)
+                        + "[/bold]"
+                    )
+                    print(render.sanitize(transcript.text))
+                    self._ended_nl = True
 
                 # Debug: print text sizes (title, description, transcript).
                 if debug and self._content:
@@ -2014,10 +2113,17 @@ def main(
                 # Print the chapter section (after summary + key points,
                 # before questions).  Use render.chapter_section for the
                 # content; escape chapter titles so Rich markup in a title
-                # is shown literally.  chapter_section already includes
-                # the heading line, so just iterate over it.  Pass
-                # the video so each chapter title line gets a link.
-                for line in render.chapter_section(chapters, content=self._content):
+                # is shown literally.  The section starts with a blank
+                # line: when the output does not end with one, skip it and
+                # ensure a real blank line (Área 27).  Pass the video so
+                # each chapter title line gets a link.
+                lines = render.chapter_section(
+                    chapters, content=self._content, width=self._width)
+                if (lines and not lines[0].text and not lines[0].style
+                        and not self._ended_nl):
+                    self._ensure_blank()
+                    lines = lines[1:]
+                for line in lines:
                     # Line is a Line dataclass: (style, text, link).
                     # Escape Rich markup in the text so it shows literally.
                     if line.style:
@@ -2030,28 +2136,42 @@ def main(
                         console.print(f"[{line.style}]{_safe(line.text)}[/{line.style}]")
                     else:
                         print(line.text)
+                    self._ended_nl = True
 
             def on_stage_start(self, stage: str, detail: tuple[int, str] | None) -> None:
+                # A stderr progress line shares the terminal with stdout:
+                # when a stdout line is still open, close it first — the
+                # progress line then starts on its own line, and the
+                # blank-line bookkeeping stays in sync with the screen
+                # (pty finding, Área 27, 2026-12-18: the stderr newline
+                # closed the line the flag still counted as open, and the
+                # next heading printed a second blank line).
+                if (detail is not None and stage in
+                        ("part", "condense", "chapters", "chapter")
+                        and not self._ended_nl):
+                    print()
+                    self._ended_nl = True
                 _print_part_progress(stage, detail)
                 if stage == "summary":
-                    print()  # blank line before summary
+                    self._heading("Summary")
                 elif stage == "keypoints":
-                    print()  # blank line before keypoints
+                    self._heading("Key points")
                 elif stage == "question":
                     if not self._questions_asked:
-                        print()  # blank line before questions
-                        console.print(
-                            "[bold]── Questions ─────────────────────────[/bold]"
-                        )
+                        self._heading("Questions")
                     self._questions_asked += 1
-                    # Print the Q line BEFORE the LLM call so it appears before the
-                    # streaming answer (on_token prints tokens live).
+                    # Print the Q line BEFORE the LLM call so it appears
+                    # before the streaming answer (handle_token prints the
+                    # tokens live, indented).
                     if detail:
-                        print()
+                        self._ensure_blank()
                         print(f"  ── Q: {render.sanitize(str(detail[1]))}")
-                        print()
-                elif stage == "chapters":
-                    print()  # blank line before chapter request
+                        self._ended_nl = True
+                        self._ensure_blank()
+                        self._in_answer = True
+                        self._answer_started = False
+                # "chapters": chapter_section brings its own leading blank
+                # line (on_chapters skips it when one already exists).
 
             def on_stage_end(
                 self,
@@ -2077,29 +2197,22 @@ def main(
                 elif stage == "part" or stage == "condense":
                     self.elapsed_parts += elapsed
 
-                # Separate calls: blank line after each section.
-                if stage == "summary":
-                    print()  # blank line after summary
-                elif stage == "keypoints":
-                    print()  # blank line after key points
-
-                # Questions: the answer was streamed by on_token.
+                # Área 27: no forced blank lines at stage ends — every
+                # heading ensures its own single blank line (``_heading``)
+                # and ``end()`` closes the last line after the run.
                 if stage == "question":
-                    print()  # blank line between answer and next Q (or end)
-                    # Extra blank line after the last question (to match the
-                    # old terminal runner's final ``print()``).
-                    if self._questions_asked >= self._questions_total:
-                        print()  # blank line after all questions (final)
+                    self._in_answer = False
 
                 # Analysis (non-streaming, printed as parsed JSON).
-                if stage == "analysis" and result:
-                    if not self._analysis_done:
-                        print()  # blank line before analysis header
-                        _print_analysis(result if isinstance(result, dict) else {})
-                        self._analysis_done = True
-                    print()  # blank line after analysis
+                if stage == "analysis" and result and not self._analysis_done:
+                    self._ensure_blank()
+                    _print_analysis(
+                        result if isinstance(result, dict) else {},
+                        self._width,
+                    )
+                    self._analysis_done = True
 
-        printer = _Tprinter()
+        printer = _Tprinter(on_token, console.width)
         # Keep reference to video for transcript callback.
         _video_ref: object | None = None
 
@@ -2122,10 +2235,10 @@ def main(
                     if debug
                     else lambda msg: None
                 ),
-                on_model_wait=lambda: _await_model(llm, to_stderr=False),
+                on_model_wait=lambda: _await_model(llm),
                 questions=raw_questions,
                 analysis_dimensions=analysis_dimensions,
-                on_llm_token=on_token,
+                on_llm_token=printer.handle_token,
                 on_metadata=printer.on_metadata,
                 on_transcript=printer.on_transcript,
                 on_stage_start=printer.on_stage_start,
@@ -2163,6 +2276,10 @@ def main(
                     f"[red]Unexpected error: {_safe(exc)}[/red]"
                 )
             raise typer.Exit(1) from exc
+
+        # Close the streamed output (one terminating newline when the last
+        # reply left the line open — Área 27).
+        printer.end()
 
         # The build has finished: refresh the (full, resolved) model
         # name from the real config for the timing footer / save.
@@ -2287,7 +2404,7 @@ def main(
             sections=sections_tuple,
             size=size,
             streaming=False,
-            on_model_wait=lambda: _await_model(llm, to_stderr=True),
+            on_model_wait=lambda: _await_model(llm),
             on_llm_start=_on_llm_start,
             on_stage_start=_print_part_progress,
             max_chars=_run_max_chars,
@@ -2447,10 +2564,16 @@ def entrypoint(argv: Sequence[str] | None = None) -> None:
     try:
         app(argv)
     except SystemExit as exc:
-        raise  # typer.Exit raises SystemExit — let it through
+        raise  # click turns Exit into SystemExit — let it through
     except Exception as exc:
+        if "--debug" in argv:
+            raise  # --debug asks for the full traceback
         console.print(f"[red]Unexpected error: {_safe(exc)}[/red]")
-        raise typer.Exit(1) from exc
+        # ``SystemExit``, not ``typer.Exit``: raised here — outside any
+        # click command — an Exit escapes as a raw traceback (user
+        # report, 2026-12-18: the cold-model crash printed two chained
+        # tracebacks after the message).
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

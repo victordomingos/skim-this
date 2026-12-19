@@ -441,7 +441,7 @@ def estimate_model_bytes(name: str) -> float | None:
 # ── Auto-pick for providers that can load models (LM Studio) -------------------
 
 
-def _pick_for_loadable(
+def pick_for_loadable(
     provider: Provider,
     names: list[str],
     base: str,
@@ -612,7 +612,7 @@ def resolve_model(
     # memory and on the machine's RAM — not the first entry of the
     # download list, which can be a draft/speculative head.
     auto_model = (
-        _pick_for_loadable(provider, names, base)
+        pick_for_loadable(provider, names, base)
         if provider.capabilities.can_load_models
         else None
     )

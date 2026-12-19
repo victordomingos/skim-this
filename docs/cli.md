@@ -219,14 +219,16 @@ or `-b` is given. The web page works the same way when no provider, base URL or 
    | 4 | `fm serve` (macOS 27 or later only) | `127.0.0.1:1976` | `custom` |
 
    The first server with a **loaded** model wins, and skim uses that model.
-2. **It never loads a model**, with one exception: when no server has a model loaded but Ollama runs with downloaded
-   models, skim uses Ollama's first downloaded model (not an embedding model), and Ollama loads it on the first
-   request, which can take a while. LM Studio is never asked to load anything. (The `mlx` provider is the other
-   exception in spirit: it runs the model in-process, with no server to load.)
+2. **It does not load models casually** — with two exceptions when no server has a model loaded: skim falls back to a
+   downloaded model — of LM Studio, chosen by the same RAM-and-hierarchy pick auto-selection makes (a speculative head
+   the server would refuse never wins; a dim note names it, and the background build loads it while the video is
+   fetched, with the loading spinner on stderr), or of Ollama (not an embedding model; Ollama loads it on the first
+   request, which can take a while). (The `mlx` provider runs the model in-process — no server to load.)
 
 What you see:
 
-- With LM Studio, nothing extra.
+- With LM Studio, nothing extra — unless no model is loaded, when the dim note `No model is loaded; loading <model>.`
+  and the spinner appear on stderr.
 - With another server, one dim line on stderr, for example
   `LM Studio is not running; MTPLX is not running; using Ollama (qwen3:8b).`
 - With no usable server, a message on stderr that lists what was tried, says how to start LM Studio or Ollama (and
@@ -281,15 +283,22 @@ to a file (plain text for `terminal`).
 The terminal output:
 
 ```
-  Video Title Here
-  Channel Name  ·  Dur. 34m10  ·  12 chapters  ·  2026-10-30
+Video Title Here
+Channel Name · Dur. 34m10 · 12 chapters · 2026-10-30 · youtube.com/watch?v=…
+Transcript: 8123 words (en)
 
-  <streaming summary text in the requested language>
+── Summary ─────────────────────────────────────────…
+<streaming summary text in the requested language>
 
-  <streaming key points>
+── Key points ──────────────────────────────────────…
+• <streaming key points>
 ```
 
 Durations display as `Dur. 34m10`, dates as `YYYY-MM-DD`. Without `-tm`, no footer is printed.
+
+The screen and the `-o` files share one format: section headers pad to the terminal width (files: 80 columns), the
+metadata line carries the video's URL (no thumbnail), and question answers are indented two spaces with one blank
+line before each question. While the model loads, a dim spinner on stderr disappears when the streaming starts.
 
 Every chapter links to the video at its start: a terminal hyperlink (OSC 8) on the title line where the terminal
 supports it, a Markdown link on the timestamp, and a `"url"` in JSON.

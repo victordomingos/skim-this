@@ -15,22 +15,26 @@ from skim_this.models import ChapterSummary, Report, Content
 from .common import (
     Line,
     analysis_lines,
-    chapter_count,
     chapters_heading,
-    format_duration,
     format_length,
     format_timestamp,
-    format_upload_date,
+    metadata_line,
     sanitize,
+    section_header,
 )
 
 
-def chapter_section(chapters: list[ChapterSummary], content: Content | None = None) -> list[Line]:
+def chapter_section(
+    chapters: list[ChapterSummary],
+    content: Content | None = None,
+    width: int = 80,
+) -> list[Line]:
     """Build the terminal chapter section.
 
-    Returns a blank line, the bold header padded to 36 characters,
-    one line per chapter (timestamp + title, summary when present), or
-    the ``No chapters`` message for an empty list.
+    Returns a blank line, the bold header padded to *width* characters
+    (:func:`section_header`), one line per chapter (timestamp + title,
+    summary when present), or the ``No chapters`` message for an empty
+    list.
 
     When *video* is provided, each chapter title line carries a link to
     the video at its start time; the heading, summary lines, and the
@@ -38,11 +42,7 @@ def chapter_section(chapters: list[ChapterSummary], content: Content | None = No
     """
     lines: list[Line] = []
     lines.append(Line("", ""))
-    heading = chapters_heading(chapters)
-    header_text = f"── {heading} "
-    if len(header_text) < 36:
-        header_text += "─" * (36 - len(header_text))
-    lines.append(Line("bold", header_text))
+    lines.append(Line("bold", section_header(chapters_heading(chapters), width)))
     if chapters:
         for ch in chapters:
             link: str | None = None
@@ -63,28 +63,19 @@ def chapter_section(chapters: list[ChapterSummary], content: Content | None = No
     return lines
 
 
-def layout(report: Report, sections: tuple[str, ...]) -> list[Line]:
+def layout(report: Report, sections: tuple[str, ...], width: int = 80) -> list[Line]:
     """Build the terminal output as a list of styled lines.
 
     Untrusted text (metadata, LLM output) goes through ``sanitize``.
-    Only the fixed parts carry Rich styles.
+    Only the fixed parts carry Rich styles.  *width* pads the section
+    headers (:func:`section_header`): the live printer passes the
+    terminal width, files the default 80 (Área 27).
     """
     lines: list[Line] = []
     v = report.content
 
     lines.append(Line("bold", sanitize(v.title)))
-    parts = [sanitize(v.channel), format_duration(v.duration)]
-    if v.chapters:
-        parts.append(chapter_count(len(v.chapters)))
-    if v.upload_date:
-        ud = v.upload_date
-        if len(ud) == 8 and ud.isdigit():
-            ud = format_upload_date(ud)
-        parts.append(sanitize(ud))
-    parts.append(f"youtube.com/watch?v={sanitize(v.video_id)}")
-    if v.thumbnail_url:
-        parts.append(sanitize(v.thumbnail_url))
-    lines.append(Line("", " · ".join(parts)))
+    lines.append(Line("", metadata_line(v)))
 
     if report.transcript:
         lines.append(
@@ -97,42 +88,48 @@ def layout(report: Report, sections: tuple[str, ...]) -> list[Line]:
 
     if "transcript" in sections and report.transcript:
         lines.append(Line("", ""))
-        lines.append(Line("bold", "── Transcript ────────────────────────────"))
+        lines.append(Line("bold", section_header("Transcript", width)))
         lines.append(Line("", sanitize(report.transcript.text)))
 
     if "summary" in sections and report.summary:
         lines.append(Line("", ""))
-        lines.append(Line("bold", "── Summary ─────────────────────────"))
+        lines.append(Line("bold", section_header("Summary", width)))
         lines.append(Line("", sanitize(report.summary)))
 
     if "keypoints" in sections and report.keypoints:
         lines.append(Line("", ""))
-        lines.append(Line("bold", "── Key points ──────────────────────"))
+        lines.append(Line("bold", section_header("Key points", width)))
         for kp in report.keypoints:
             lines.append(Line("", f"  \u2022 {sanitize(kp)}"))
 
     if "chapters" in sections and report.chapters is not None:
-        lines.extend(chapter_section(report.chapters, content=report.content))
+        lines.extend(chapter_section(report.chapters, content=v, width=width))
 
     if report.questions:
         lines.append(Line("", ""))
-        lines.append(Line("bold", "── Questions ─────────────────────────"))
+        lines.append(Line("bold", section_header("Questions", width)))
         for q_entry in report.questions:
             q = q_entry.get("question", "")
             a = q_entry.get("answer", "")
             lines.append(Line("", ""))
             lines.append(Line("", f"  ── Q: {sanitize(q)}"))
-            lines.append(Line("", ""))
             if a:
-                lines.append(Line("", sanitize(a)))
-            # Blank line between answer and the next Q (first Q has no
-            # preceding answer so no leading blank is needed).
-            lines.append(Line("", ""))
+                lines.append(Line("", ""))
+                # The answer is indented two spaces (Área 27): one blank
+                # line before the question, the answer set apart from it.
+                indented = "\n".join(
+                    ("  " + ln) if ln.strip() else ln
+                    for ln in sanitize(a).split("\n")
+                )
+                lines.append(Line("", indented))
+            # No trailing blank line here (Área 27): the next question
+            # (or section) brings its own single leading blank line — the
+            # same pattern the live printer uses.
 
     # ── Analysis rendering (plain text).
     if report.analysis:
         lines.append(Line("", ""))
-        lines.append(Line("bold", "── Analysis ──────────────────────────"))
+        lines.append(Line("bold", section_header("Analysis", width)))
         for line in analysis_lines(report.analysis):
             lines.append(Line("", sanitize(line)))
 

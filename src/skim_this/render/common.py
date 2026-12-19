@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from typing import Union
 
-from skim_this.models import ChapterSummary, Report
+from skim_this.models import ChapterSummary, Content, Report
 
 
 # Pre-compiled pattern for C0 (0x00–0x1F + 0x7F) and C1 (0x80–0x9F)
@@ -50,6 +50,41 @@ def chapters_heading(chapters: list[ChapterSummary]) -> str:
     if chapters and all(c.source == "detected" for c in chapters):
         return "Sections (detected)"
     return "Chapters"
+
+
+def section_header(title: str, width: int = 80) -> str:
+    """``── Title ───…`` — the terminal section header, padded with box
+    drawing dashes to *width* characters.
+
+    The single source for terminal headers (Área 27, 2026-12-18): the
+    live printer passes the terminal width, the file renderers the
+    default 80 — so what scrolls by and what lands in ``-o`` files agree.
+    A title longer than *width* is returned unpadded.
+    """
+    head = f"── {title} "
+    if width <= len(head):
+        return head
+    return head + "─" * (width - len(head))
+
+
+def metadata_line(content: Content) -> str:
+    """The terminal header line: ``channel · Dur. · N chapters · date · URL``.
+
+    Shared by ``layout()`` and the live printer so both render the same
+    metadata (Área 27).  The thumbnail URL is dropped (terminal noise);
+    the video URL appears only for sources with a video id.
+    """
+    parts = [sanitize(content.channel), format_duration(content.duration)]
+    chapters = getattr(content, "chapters", None)
+    if chapters:
+        parts.append(chapter_count(len(chapters)))
+    ud = getattr(content, "upload_date", None)
+    if ud and len(ud) == 8 and ud.isdigit():
+        parts.append(sanitize(format_upload_date(ud)))
+    video_id = getattr(content, "video_id", "")
+    if video_id:
+        parts.append(f"youtube.com/watch?v={sanitize(video_id)}")
+    return " · ".join(parts)
 
 
 def format_length(seconds: float) -> str:
