@@ -131,11 +131,14 @@ carries only the data.
   Ctrl-D (or Ctrl-C at the prompt) leaves.
 - `skim -c` with no source: free-form chat with the model (a plain conversation, no report) — the answers follow
   the language you type in (`--lang` sets the default), and a long conversation is bounded to the model context
-  (oldest messages dropped first, with a note on stderr).
+  (oldest messages dropped first, with a note on stderr). `--just-chat`/`-jc` is this mode's explicit form (it
+  conflicts with a source).
 - The conversations live in memory only — the command line stores nothing. The web page's chat tab saves its
   conversation with the report (see the [web interface guide](web.md)).
 - With `--no-llm` there is nothing to chat about: after a run, `-c` starts no REPL and the run stands; on its own,
-  `-c` exits with 1. `-q`/`-a` get a note on stderr.
+  `-c` exits with 1, and so does `--just-chat`. `-q`/`-a` get a note on stderr.
+- `skim -s '' -c 'URL'`: fetch the source and generate nothing — no summary, no key points — then the REPL chats
+  with the fetched transcript (the chat's core context). `-s ''` without a chat mode is still the classic error.
 
 ## Flags
 
@@ -145,7 +148,7 @@ carries only the data.
 | `--model` | `-m` | auto | Model name; partial names are matched (e.g. `-m qwen3.8`). Required for `custom`. |
 | `--api-base` | `-b` | preset | Base URL override |
 | `--api-key` | `-k` | `no-key` | API key |
-| `--sections` | `-s` | `summary,keypoints` | What to generate, comma-separated: `summary`, `keypoints`, `chapters`, `questions` (with `-q`), `analysis` (the same as `-a`); or their letters run together: `s`, `k`, `c`, `q`, `a` (`-s sc` = summary + chapters). Only the requested sections are sent to the LLM. An invalid value exits with `2` and says why (`sksaq (the letter "s" is repeated)`, `sx ("x" is not a section letter)`), followed by the sections and their letters. |
+| `--sections` | `-s` | `summary,keypoints` | What to generate, comma-separated: `summary`, `keypoints`, `chapters`, `questions` (with `-q`), `analysis` (the same as `-a`); or their letters run together: `s`, `k`, `c`, `q`, `a` (`-s sc` = summary + chapters). Only the requested sections are sent to the LLM. An empty value with `--chat` (`-s ''`) fetches the source and generates nothing — the REPL then chats with the fetched transcript. An invalid value exits with `2` and says why (`sksaq (the letter "s" is repeated)`, `sx ("x" is not a section letter)`), followed by the sections and their letters. |
 | `--lang` | `-l` | English | Output language as an ISO 639 code (e.g. `pt`, `pt-pt`, `pt-br`, `zh-cn`); expanded to a full name for the LLM and also used to choose the transcript language |
 | `--size` |  | `l` | Verbosity: `xs` `s` `m` `l` `xl` |
 | `--format` | `-f` | `terminal` | Output format: `terminal` `markdown` `json` |
@@ -166,6 +169,7 @@ carries only the data.
 | `--input-file` | `-if` | — | Local text file (overrides the positional); see [Sources](#sources) |
 | `--text` | `-t` | — | Pasted text; `-` reads it from stdin (overrides the positional) |
 | `--chat` | `-c` | off | After a successful run, enter a chat REPL over the same source (Ctrl-C stops the current answer; Ctrl-D or Ctrl-C at the prompt leaves) |
+| `--just-chat` | `-jc` | off | Chat with the model only — no source, no report; conflicts with a URL/text source (exit `2`) |
 | `--cancel` | — | — | Cancel the run going on in the web page |
 | `--list-models` | `-lm` | — | List models on the server and show which one would be auto-selected (no URL needed) |
 | `--list-languages` | `-ll` | — | List the supported `--lang` codes (no URL needed) |

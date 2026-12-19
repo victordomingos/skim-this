@@ -1287,6 +1287,12 @@ def main(
              "Type questions line by line; Ctrl-C stops the current answer; "
              "Ctrl-D / EOF (or Ctrl-C at the prompt) exits.",
     ),
+    just_chat: bool = typer.Option(
+        False, "--just-chat", "-jc",
+        rich_help_panel="Chat REPL",
+        help="Chat with the model only — no source, no report. "
+             "Conflicts with a URL/text source.",
+    ),
 
     # ── Debugging ──────────────────────────────────────────────────
     debug: bool = typer.Option(
@@ -1723,29 +1729,37 @@ def main(
     # options are parsed, before any validation below.)
 
     # Validate --sections: use parse_sections, keep exit code 2 and messages.
-    try:
-        sections_tuple = parse_sections(sections)
-    except SectionsError as exc:
-        if not exc.unknown:
-            console.print(
-                f"[red]Invalid --sections value: no sections specified. "
-                f"Sections: {SECTION_CHOICES} (names or letters, e.g. -s sc)[/red]"
-            )
-        else:
-            # Build the message: each item with its reason (if any),
-            # with Rich markup wrapping the literal text.
-            parts: list[str] = []
-            for item, reason in zip(exc.unknown, exc.reasons):
-                part = f"[bold]{_safe(item)}[/bold]"
-                if reason:
-                    part += f" ({reason})"
-                parts.append(part)
-            console.print(
-                f"[red]Invalid --sections value: unknown section(s): "
-                f"{', '.join(parts)}. Sections: "
-                f"{SECTION_CHOICES} (names or letters, e.g. -s sc)[/red]"
-            )
-        raise typer.Exit(2)
+    # ``-s ""`` with a chat mode: fetch the source, generate nothing, and
+    # chat with the fetched content — the transcript is the chat's core
+    # context (user, 2026-12-19).  Without a chat mode there is nothing to
+    # fetch for, and the classic error stands.
+    if not sections.strip() and (chat or just_chat):
+        sections_tuple: tuple[str, ...] = ()
+    else:
+        try:
+            sections_tuple = parse_sections(sections)
+        except SectionsError as exc:
+            if not exc.unknown:
+                console.print(
+                    f"[red]Invalid --sections value: no sections specified. "
+                    f"Sections: {SECTION_CHOICES} (names or letters, e.g. "
+                    f"-s sc)[/red]"
+                )
+            else:
+                # Build the message: each item with its reason (if any),
+                # with Rich markup wrapping the literal text.
+                parts: list[str] = []
+                for item, reason in zip(exc.unknown, exc.reasons):
+                    part = f"[bold]{_safe(item)}[/bold]"
+                    if reason:
+                        part += f" ({reason})"
+                    parts.append(part)
+                console.print(
+                    f"[red]Invalid --sections value: unknown section(s): "
+                    f"{', '.join(parts)}. Sections: "
+                    f"{SECTION_CHOICES} (names or letters, e.g. -s sc)[/red]"
+                )
+            raise typer.Exit(2)
 
     # Special case: -s questions requires -q.
     if "questions" in sections_tuple and not raw_questions:
@@ -1785,6 +1799,43 @@ def main(
     lang_full: str | None = None
     if lang:
         lang_full = resolve_language_name(lang)
+
+    # ── --just-chat: the model-only REPL, named (user, 2026-12-19) ──
+    # The same free-form chat ``-c`` with no source has offered since
+    # 2026-12-16 — this is its explicit, discoverable form.
+    if just_chat:
+        if url or video or webpage or input_file or text:
+            console.print(
+                "[red]--just-chat does not take a source — drop the "
+                "URL/text, or use -c to chat with one.[/red]"
+            )
+            raise typer.Exit(2)
+        if not sys.stdin.isatty():
+            console.print(
+                "[yellow]--just-chat requires a terminal (TTY).[/yellow]"
+            )
+            raise typer.Exit(1)
+        if no_llm:
+            console.print(
+                "[yellow]Chat mode requires an LLM "
+                "(--no-llm is not supported).[/yellow]"
+            )
+            raise typer.Exit(1)
+        console.print(
+            "[dim]Entering free-form chat mode (--just-chat).[/dim]"
+        )
+        print()  # blank line before REPL prompt
+        _run_free_repl(
+            provider=provider,
+            model=model,
+            api_base=api_base,
+            api_key=api_key,
+            think=think,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            output_language=lang_full or "English",
+        )
+        raise typer.Exit(0)
 
     # ── Chat REPL: --chat standalone, no source (task 13) ──────
     # Before source resolution: with no source, resolve_source exits 2 —
@@ -2373,6 +2424,10 @@ def main(
         # In memory, with the session the run used: the CLI is ephemeral
         # (plano-cli-efemero) — nothing is read or written anywhere.
         if chat and not no_llm and sys.stdin.isatty():
+            # A fetch-only run (``-s ""``) made no LLM call, so the model
+            # may still be loading — show the spinner instead of letting
+            # the first question block in silence.
+            llm = _await_model(llm)
             _run_repl(
                 report,
                 llm,
@@ -2461,6 +2516,9 @@ def main(
     # (plano-cli-efemero) — nothing is read or written anywhere.
     # --no-llm: no session was built; the run stands, no REPL.
     if chat and not no_llm and sys.stdin.isatty():
+        # A fetch-only run (``-s ""``) made no LLM call — show the
+        # spinner instead of letting the first question block silently.
+        llm = _await_model(llm)
         _run_repl(
             report,
             llm,
